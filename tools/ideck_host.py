@@ -237,6 +237,53 @@ LIGHT_AB = [
 ]
 
 
+# Typed into the account-name field of Steam's sign-in window to measure
+# what one interaction costs (typing_cost). Never submitted.
+TYPING_TEXT = "idecktypingtest" * 10
+# The middle of that field on the 1280x720 screen the boot test uses.
+TYPING_FIELD = (520, 281)
+
+
+def qmp_key_events(text: str) -> list:
+    """QMP input-send-event arguments that type `text`: a press and a release
+    for each character (lower-case letters and digits, whose QEMU key names
+    are the characters themselves)."""
+    out = []
+    for ch in text:
+        if not (ch.isascii() and (ch.islower() or ch.isdigit())):
+            raise ValueError(f"cannot type {ch!r}")
+        key = {"type": "qcode", "data": ch}
+        out.append({"events": [{"type": "key", "data": {"down": True, "key": key}}]})
+        out.append({"events": [{"type": "key", "data": {"down": False, "key": key}}]})
+    return out
+
+
+def qmp_click_events(x: int, y: int, width: int, height: int) -> list:
+    """QMP input-send-event arguments for a left click at pixel (x, y) of a
+    width x height screen. Absolute axes run from 0 to 0x7fff."""
+    ax = round(x * 0x7fff / (width - 1))
+    ay = round(y * 0x7fff / (height - 1))
+    return [
+        {"events": [{"type": "abs", "data": {"axis": "x", "value": ax}},
+                    {"type": "abs", "data": {"axis": "y", "value": ay}}]},
+        {"events": [{"type": "btn", "data": {"down": True, "button": "left"}}]},
+        {"events": [{"type": "btn", "data": {"down": False, "button": "left"}}]},
+    ]
+
+
+def typing_extra_cpu(c0: dict, c1: dict, c2: dict, idle_s: float, busy_s: float) -> dict:
+    """CPU seconds per command that typing cost: what was used while typing
+    (c1 to c2, busy_s long) less what the same time costs idle (the rate
+    from c0 to c1, idle_s long). The c values are CPU time since start."""
+    out = {}
+    for comm in sorted(set(c0) & set(c1) & set(c2)):
+        if None in (c0[comm], c1[comm], c2[comm]) or idle_s <= 0:
+            continue
+        idle_rate = (c1[comm] - c0[comm]) / idle_s
+        out[comm] = round((c2[comm] - c1[comm]) - idle_rate * busy_s, 1)
+    return out
+
+
 def top_summary(top: dict) -> dict:
     """The agent's `top` reply cut down to what matters for Steam's UI."""
     procs = top.get("processes", []) or []
@@ -637,6 +684,44 @@ def main() -> int:
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
             return res
 
+        # What one interaction costs: TYPING_TEXT typed into the account-name
+        # field of the sign-in window (Steam's React form is laid out and
+        # drawn again for every letter), against the same time spent idle
+        # just before. Nothing is submitted.
+        def typing_cost(label: str) -> dict:
+            res: dict = {"chars": len(TYPING_TEXT)}
+
+            def used() -> dict:
+                t = agent.request("top", {"interval_ms": 1000, "limit": 1}, timeout=30)
+                return {g.get("comm"): g.get("cpu_s") for g in t.get("by_command") or []
+                        if g.get("comm") in ("steam", "steamwebhelper", "Xorg")}
+            try:
+                window = 25
+                res["png_before"] = screenshot(f"screen-typing-{label}-before")
+                c0, t0 = used(), time.time()
+                agent.wait_event("__none__", window)
+                c1, t1 = used(), time.time()
+                for ev in qmp_click_events(*TYPING_FIELD, 1280, 720):
+                    qmp.run("input-send-event", ev)
+                time.sleep(0.5)
+                for ev in qmp_key_events(TYPING_TEXT):
+                    qmp.run("input-send-event", ev)
+                    time.sleep(0.05)
+                res["typed_in_s"] = round(time.time() - t1, 1)
+                agent.wait_event("__none__", max(1, window - (time.time() - t1)))
+                c2, t2 = used(), time.time()
+                res["cpu_s"] = typing_extra_cpu(c0, c1, c2, t1 - t0, t2 - t1)
+                res["cpu_s_total"] = round(sum(res["cpu_s"].values()), 1)
+                res["idle_cpu_s_per_min"] = {k: round((c1[k] - c0[k]) * 60 / (t1 - t0), 1)
+                                             for k in c0 if k in c1 and None not in (c0[k], c1[k])}
+                res["png_after"] = screenshot(f"screen-typing-{label}-after")
+                # The letters must be on screen (a blinking caret changes the
+                # PNG by a few bytes, a filled field by hundreds).
+                res["text_drawn"] = res["png_after"] > res["png_before"] + 300
+            except Exception as e:  # noqa: BLE001
+                res["error"] = str(e)
+            return res
+
         if a.steam_pin_ab and window_seen_at is not None:
             report["pin_ab"] = {
                 "pinned": restart_timing("pinned", {"pin_webhelper": True}),
@@ -658,10 +743,13 @@ def main() -> int:
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
+                if res.get("window_s") is not None:
+                    res["typing"] = typing_cost(label)
                 ab[label] = res
             report["light_ab"] = ab
-            log("steam-light-ab", {k: {f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                             "still_drawn", "error")} for k, v in ab.items()})
+            log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
+                                                                "still_drawn", "error")},
+                                       "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
         if a.steam_zink_check and window_seen_at is not None:
             # GPU-drawn Steam UI through Zink. CI's Vulkan is lavapipe (CPU),

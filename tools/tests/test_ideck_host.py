@@ -93,6 +93,39 @@ class TopSummaryTests(unittest.TestCase):
         self.assertIsNone(s["webhelper_busiest"][1]["threads"])
 
 
+class TypingCost(unittest.TestCase):
+    def test_keys_are_pressed_and_released_in_order(self):
+        ev = h.qmp_key_events("a1")
+        self.assertEqual(len(ev), 4)
+        self.assertEqual(ev[0], {"events": [{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": "a"}}}]})
+        self.assertEqual(ev[1]["events"][0]["data"]["down"], False)
+        self.assertEqual(ev[2]["events"][0]["data"]["key"]["data"], "1")
+        for bad in ("A", " ", "\n", "é"):
+            with self.assertRaises(ValueError):
+                h.qmp_key_events(bad)
+        # The test text can be typed, and never ends with Enter.
+        self.assertEqual(len(h.qmp_key_events(h.TYPING_TEXT)), 2 * len(h.TYPING_TEXT))
+
+    def test_click_maps_pixels_to_the_absolute_range(self):
+        ev = h.qmp_click_events(0, 719, 1280, 720)
+        self.assertEqual([e["data"]["value"] for e in ev[0]["events"]], [0, 0x7fff])
+        self.assertEqual(ev[1]["events"][0]["data"], {"down": True, "button": "left"})
+        self.assertEqual(ev[2]["events"][0]["data"], {"down": False, "button": "left"})
+        x, y = (e["data"]["value"] for e in h.qmp_click_events(*h.TYPING_FIELD, 1280, 720)[0]["events"])
+        self.assertTrue(0x7fff * 0.40 < x < 0x7fff * 0.41 and 0x7fff * 0.38 < y < 0x7fff * 0.40)
+
+    def test_extra_cpu_is_what_typing_added_to_the_idle_rate(self):
+        # Idle: steam 3.0 s in 30 s. Typing window of 20 s: 2.0 s would be idle, 5.5 s were used.
+        c0 = {"steam": 100.0, "steamwebhelper": 200.0, "Xorg": 5.0}
+        c1 = {"steam": 103.0, "steamwebhelper": 204.5, "Xorg": 5.0}
+        c2 = {"steam": 108.5, "steamwebhelper": 219.5, "Xorg": 5.6}
+        self.assertEqual(h.typing_extra_cpu(c0, c1, c2, 30.0, 20.0), {"Xorg": 0.6, "steam": 3.5, "steamwebhelper": 12.0})
+        # A command missing from one sample is left out.
+        self.assertEqual(h.typing_extra_cpu({"steam": 1.0}, {"steam": 2.0, "Xorg": 1.0}, {"steam": 4.0}, 10.0, 10.0),
+                         {"steam": 1.0})
+        self.assertEqual(h.typing_extra_cpu({"steam": 1.0}, {"steam": 2.0}, {"steam": 4.0}, 0.0, 10.0), {})
+
+
 class LightAb(unittest.TestCase):
     def test_switch_sets_are_what_the_agent_accepts(self):
         # guest/agent/steam_ui.cpp, valid_webhelper_args.
