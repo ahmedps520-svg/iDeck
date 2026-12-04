@@ -39,6 +39,19 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(out), 40)
         self.assertTrue(out.startswith("...") and out.endswith("/games/tw/teeworlds"))
 
+    def test_blocked_system_call(self):
+        self.assertEqual(lt.syscall_name(b"73 0x7f 0x1 0x0 0x0 0x0 0x0 0xffff 0xaaaa\n"), "ppoll")
+        self.assertEqual(lt.syscall_name(b"203 0x5 0x1\n"), "connect")
+        self.assertEqual(lt.syscall_name(b"999 0x0\n"), "syscall 999")
+        # On a CPU, blocked outside a system call, or not readable.
+        for text in (b"running\n", b"-1 0xffff 0xaaaa\n", b""):
+            self.assertEqual(lt.syscall_name(text), "")
+
+    def test_forks_since_boot(self):
+        self.assertEqual(lt.forks_total(b"cpu  1 2 3\nintr 9 0 0\nctxt 77\nprocesses 4242\nprocs_running 1\n"), 4242)
+        self.assertIsNone(lt.forks_total(b"cpu  1 2 3\n"))
+        self.assertIsNone(lt.forks_total(b"processes many\n"))
+
 
 class TreeTests(unittest.TestCase):
     # steam(515) > reaper(923) > wrapper(924) > tool(925) > game(1048); the
@@ -70,10 +83,25 @@ class TreeTests(unittest.TestCase):
 
     def test_line(self):
         chain = lt.newest_chain(self.PROCS, 923)
-        line = lt.format_line("380840", 14.2, self.PROCS, chain, b"/usr/bin/FEXInterpreter\0/games/tw/teeworlds\0",
-                              5, 0.31, 2.04)
-        self.assertEqual(line, "launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > tool(S) > teeworlds(R) "
-                               "[/usr/bin/FEXInterpreter /games/tw/teeworlds] | 5 processes, cpu 0.3s in 2s")
+        family = lt.descendants(self.PROCS, 923)
+        self.assertEqual(lt.others_summary(self.PROCS, family, chain), "helper")
+        cmdline = b"/usr/bin/FEXInterpreter\0/games/tw/teeworlds\0"
+        line = lt.format_line("380840", 14.2, self.PROCS, chain, cmdline, "ppoll", "helper", 5, 0.31, 12, 2.04)
+        self.assertEqual(line, "launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > tool(S) > "
+                               "teeworlds(R ppoll) [/usr/bin/FEXInterpreter /games/tw/teeworlds] | also helper | "
+                               "5 processes, cpu 0.3s, 12 forks in 2s")
+        # Nothing known beyond the chain: the first line of a launch.
+        line = lt.format_line("380840", 0.0, self.PROCS, chain, cmdline, "", "", 4, 0.0, None, 0.0)
+        self.assertEqual(line, "launch-trace AppId=380840 +0s: reaper(S) > steam-launch-wr(S) > tool(S) > teeworlds(R) "
+                               "[/usr/bin/FEXInterpreter /games/tw/teeworlds] | 4 processes, cpu 0.0s in 0s")
+
+    def test_other_processes_are_named_once(self):
+        procs = {1: ("reaper", "S", 0, 0, 1), 2: ("tool", "S", 1, 0, 2)}
+        procs.update({10 + n: ("sh", "S", 1, 0, 10 + n) for n in range(3)})
+        procs.update({20 + n: (f"p{n}", "S", 1, 0, 20 + n) for n in range(7)})
+        chain = [1, 26]
+        self.assertEqual(lt.others_summary(procs, list(procs), chain), "tool, sh x3, p0, p1, p2, p3, +2 more")
+        self.assertEqual(lt.others_summary(procs, [1, 26], chain), "")
 
 
 class _Stop(Exception):
@@ -100,13 +128,19 @@ class LoopTests(unittest.TestCase):
             if state["i"] >= len(steps):
                 raise _Stop()
 
-        def read(path):
+        def read(path, limit=8192):
             parts = path.split("/")
+            if parts[2] == "stat":   # seven forks in every two seconds
+                return b"cpu  1 2 3\nprocesses %d\nprocs_running 1\n" % (1000 + 7 * state["i"])
             pid, name = int(parts[2]), parts[3]
             if pid not in world():
                 return b""
             st, cmdline = world()[pid]
-            return stat(pid, st[0], st[1], st[2], st[3], 0, st[4]).encode() if name == "stat" else cmdline
+            if name == "stat":
+                return stat(pid, st[0], st[1], st[2], st[3], 0, st[4]).encode()
+            if name == "syscall":
+                return b"73 0x1 0x2\n" if st[1] == "S" else b"running\n"
+            return cmdline
 
         out = io.StringIO()
         with mock.patch.object(lt, "_pids", lambda: list(world())), mock.patch.object(lt, "_read", read), \
@@ -123,20 +157,20 @@ class LoopTests(unittest.TestCase):
         reaper = {**steam, 923: (("reaper", "S", 515, 1, 100), self.REAPER),
                   924: (("steam-launch-wr", "S", 923, 2, 101), b"steam-launch-wrapper\0--\0tool\0")}
         tool = {**reaper, 925: (("tool", "S", 924, 30, 102), b"/tools/tool\0--wait\0")}
-        game = {**tool, 925: (("tool", "S", 924, 30, 102), b"/tools/tool\0--wait\0"),
+        game = {**tool, 930: (("FEXServer", "S", 925, 0, 110), b"FEXServer\0"),
                 1048: (("teeworlds", "R", 925, 250, 130), b"/games/tw/teeworlds\0")}
         lines = self.run_script([steam, forked, reaper, tool] + [tool] * 8 + [game, game, steam, steam, steam])
         self.assertEqual(lines[0], "launch-trace AppId=380840: Steam started the launch (reaper pid 923)")
-        self.assertEqual(lines[1], "launch-trace AppId=380840 +0s: reaper(S) > steam-launch-wr(S) "
+        self.assertEqual(lines[1], "launch-trace AppId=380840 +0s: reaper(S) > steam-launch-wr(S ppoll) "
                                    "[steam-launch-wrapper -- tool] | 2 processes, cpu 0.0s in 0s")
-        self.assertEqual(lines[2], "launch-trace AppId=380840 +2s: reaper(S) > steam-launch-wr(S) > tool(S) "
-                                   "[/tools/tool --wait] | 3 processes, cpu 0.3s in 2s")
+        self.assertEqual(lines[2], "launch-trace AppId=380840 +2s: reaper(S) > steam-launch-wr(S) > tool(S ppoll) "
+                                   "[/tools/tool --wait] | 3 processes, cpu 0.3s, 7 forks in 2s")
         # The wait: the same chain again after 10 s, with no CPU used.
-        self.assertEqual(lines[3], "launch-trace AppId=380840 +12s: reaper(S) > steam-launch-wr(S) > tool(S) "
-                                   "[/tools/tool --wait] | 3 processes, cpu 0.0s in 10s")
+        self.assertEqual(lines[3], "launch-trace AppId=380840 +12s: reaper(S) > steam-launch-wr(S) > tool(S ppoll) "
+                                   "[/tools/tool --wait] | 3 processes, cpu 0.0s, 35 forks in 10s")
         # The game appears 20 s after the launch began (8 s after the last line).
         self.assertEqual(lines[4], "launch-trace AppId=380840 +20s: reaper(S) > steam-launch-wr(S) > tool(S) > teeworlds(R) "
-                                   "[/games/tw/teeworlds] | 4 processes, cpu 2.5s in 8s")
+                                   "[/games/tw/teeworlds] | also FEXServer | 5 processes, cpu 2.5s, 28 forks in 8s")
         self.assertEqual(lines[5], "launch-trace AppId=380840 +24s: the game's processes are gone")
         self.assertEqual(len(lines), 6)
 

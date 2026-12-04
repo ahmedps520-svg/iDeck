@@ -255,7 +255,8 @@ Reply execute_slow(const Job& job) {
         env += std::string("IDECK_STEAM_SMALL=") + (a["small_mode"].as_bool(false) ? "1" : "0") + "\n";
         // Keep Steam's own CPU pinning of steamwebhelper (only for A/B tests).
         env += std::string("IDECK_STEAM_PIN=") + (a["pin_webhelper"].as_bool(false) ? "1" : "0") + "\n";
-        // Steam's Low Performance and Low Bandwidth library modes (steam_prefs.py).
+        // Steam's own light settings: Low Performance and Low Bandwidth library
+        // modes, Reduce Motion, no news window (steam_prefs.py).
         // On unless the app says otherwise (builds before 34 do not send it).
         env += std::string("IDECK_STEAM_LIGHT_LIBRARY=") + (a["light_library"].as_bool(true) ? "1" : "0") + "\n";
         // Experimental: steamwebhelper's OpenGL through Zink (Vulkan/Venus).

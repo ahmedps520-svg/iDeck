@@ -55,7 +55,7 @@ struct SettingsView: View {
                 }
                 Toggle("Lightweight Steam (no Friends & Chat, no web sandbox)", isOn: $model.settings.steamLightweight)
                     .onChange(of: model.settings.steamLightweight) { _ in applySteam() }
-                Toggle("Light library (Steam's Low Performance and Low Bandwidth modes)", isOn: $model.settings.steamLightLibrary)
+                Toggle("Light Steam settings (Low Performance and Low Bandwidth library, Reduce Motion, no news window)", isOn: $model.settings.steamLightLibrary)
                     .onChange(of: model.settings.steamLightLibrary) { _ in applySteam() }
                 Toggle("Compact library (Steam Small Mode)", isOn: $model.settings.steamSmallMode)
                     .onChange(of: model.settings.steamSmallMode) { _ in applySteam() }

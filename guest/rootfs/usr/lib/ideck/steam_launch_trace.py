@@ -13,11 +13,15 @@ Steam starts every game under its `reaper` process:
 From the moment a reaper appears, this prints one line whenever the chain of
 programs below it changes, and at least every 10 s:
 
-  launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > FEXInterpreter(S) [.../teeworlds] | 5 processes, cpu 0.3s in 2s
+  launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > FEXInterpreter(S ppoll) [.../teeworlds] | also FEXServer | 5 processes, cpu 0.3s, 12 forks in 2s
 
 The chain follows the newest child at each level, so its last entry is what
-the launch has reached; S means sleeping, R running. "cpu" is the time all
-of them together used since the previous sample: near zero means waiting.
+the launch has reached; S means sleeping, R running, and the word after it
+is the system call the last program is blocked in (connect, wait4, ...).
+"also" names the launch's other processes. "cpu" is the time the processes
+still alive used since the previous line: near zero means waiting. "forks"
+counts every process and thread Linux started in that time, so a launch
+that runs many short programs shows there even though they are gone.
 
 The output goes to the journal of ideck-steam.service, which the app copies
 into linux-steam.log. While no game is starting this only lists /proc every
@@ -33,6 +37,15 @@ STEADY_S = 60.0     # ... or once its chain has not changed for this long
 REPEAT_S = 10.0     # print an unchanged chain this often
 RECHECKS = 3        # a new process is looked at this many times: its command
                     # line is its parent's until it calls exec
+
+# arm64 system-call numbers a waiting program is usually found in.
+SYSCALLS = {
+    22: "epoll_pwait", 25: "fcntl", 29: "ioctl", 32: "flock", 56: "openat", 61: "getdents64", 63: "read",
+    64: "write", 72: "pselect6", 73: "ppoll", 79: "fstatat", 82: "fsync", 83: "fdatasync", 95: "waitid",
+    98: "futex", 101: "nanosleep", 115: "clock_nanosleep", 202: "accept", 203: "connect", 206: "sendto",
+    207: "recvfrom", 211: "sendmsg", 212: "recvmsg", 221: "execve", 242: "accept4", 260: "wait4",
+    426: "io_uring_enter", 441: "epoll_pwait2",
+}
 
 
 def parse_stat(text: str):
@@ -102,17 +115,55 @@ def chain_names(procs: dict, chain: list) -> str:
     return " > ".join(procs[p][0] for p in chain)
 
 
-def format_line(app_id: str, since: float, procs: dict, chain: list, leaf_cmdline: bytes,
-                count: int, cpu_s: float, interval_s: float) -> str:
-    path = " > ".join(f"{procs[p][0]}({procs[p][1]})" for p in chain)
-    return (f"launch-trace AppId={app_id} +{since:.0f}s: {path} [{short_cmdline(leaf_cmdline)}] | "
-            f"{count} processes, cpu {cpu_s:.1f}s in {interval_s:.0f}s")
+def syscall_name(text: bytes) -> str:
+    """The system call in /proc/<pid>/syscall ("73 0x... ..."), "" if none.
+
+    The file says "running" for a process on a CPU and -1 for one that is
+    blocked outside a system call; both are left to the state letter."""
+    first = text.split()[:1]
+    if not first or not first[0].isdigit():
+        return ""
+    return SYSCALLS.get(int(first[0]), f"syscall {int(first[0])}")
 
 
-def _read(path: str) -> bytes:
+def forks_total(stat: bytes):
+    """Processes and threads started since boot (/proc/stat), or None."""
+    for line in stat.splitlines():
+        if line.startswith(b"processes "):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def others_summary(procs: dict, family: list, chain: list, limit: int = 6) -> str:
+    """Names of the launch's processes that are not in the chain, oldest first."""
+    names = {}
+    for pid in sorted(set(family) - set(chain), key=lambda p: (procs[p][4], p)):
+        names[procs[pid][0]] = names.get(procs[pid][0], 0) + 1
+    parts = [name if n == 1 else f"{name} x{n}" for name, n in list(names.items())[:limit]]
+    if len(names) > limit:
+        parts.append(f"+{len(names) - limit} more")
+    return ", ".join(parts)
+
+
+def format_line(app_id: str, since: float, procs: dict, chain: list, leaf_cmdline: bytes, leaf_syscall: str,
+                others: str, count: int, cpu_s: float, forks, interval_s: float) -> str:
+    states = [procs[p][1] for p in chain]
+    if leaf_syscall:
+        states[-1] += " " + leaf_syscall
+    path = " > ".join(f"{procs[p][0]}({state})" for p, state in zip(chain, states))
+    also = f"also {others} | " if others else ""
+    started = "" if forks is None else f", {forks} forks"
+    return (f"launch-trace AppId={app_id} +{since:.0f}s: {path} [{short_cmdline(leaf_cmdline)}] | {also}"
+            f"{count} processes, cpu {cpu_s:.1f}s{started} in {interval_s:.0f}s")
+
+
+def _read(path: str, limit: int = 8192) -> bytes:
     try:
         with open(path, "rb") as f:
-            return f.read(8192)
+            return f.read(limit)
     except OSError:
         return b""
 
@@ -136,7 +187,7 @@ def _snapshot() -> dict:
 def _follow(reaper: int, app_id: str, hz: float) -> None:
     start = time.monotonic()
     last_names, last_print, last_change = None, 0.0, start
-    last_ticks, last_time = None, start
+    last_ticks, last_forks, last_time = None, None, start
     print(f"launch-trace AppId={app_id}: Steam started the launch (reaper pid {reaper})", flush=True)
     while True:
         now = time.monotonic()
@@ -151,12 +202,16 @@ def _follow(reaper: int, app_id: str, hz: float) -> None:
         if names != last_names:
             last_change = now
         if names != last_names or now - last_print >= REPEAT_S:
-            # CPU of processes that ended since the last sample is not counted.
+            # CPU of processes that ended since the last line is not counted.
             cpu_s = max(0, ticks - last_ticks) / hz if last_ticks is not None else 0.0
-            print(format_line(app_id, now - start, procs, chain, _read(f"/proc/{chain[-1]}/cmdline"),
-                              len(family), cpu_s, now - last_time), flush=True)
+            total = forks_total(_read("/proc/stat", 1 << 16))
+            forks = total - last_forks if total is not None and last_forks is not None else None
+            leaf = chain[-1]
+            print(format_line(app_id, now - start, procs, chain, _read(f"/proc/{leaf}/cmdline"),
+                              syscall_name(_read(f"/proc/{leaf}/syscall")), others_summary(procs, family, chain),
+                              len(family), cpu_s, forks, now - last_time), flush=True)
             last_names, last_print = names, now
-            last_ticks, last_time = ticks, now
+            last_ticks, last_forks, last_time = ticks, total, now
         if now - start >= TRACE_S or now - last_change >= STEADY_S:
             print(f"launch-trace AppId={app_id} +{now - start:.0f}s: not followed further", flush=True)
             return
