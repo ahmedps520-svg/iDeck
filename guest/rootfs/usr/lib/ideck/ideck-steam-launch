@@ -22,13 +22,16 @@ IDECK_STEAM_SMALL=0
 IDECK_STEAM_PIN=0
 IDECK_STEAM_LIGHT_LIBRARY=1
 IDECK_STEAM_WEBHELPER_GL=
+# Extra Chromium switches for Steam's UI (see steam-path/taskset). None so
+# far: a CI A/B run sets them through steam.env to measure one.
+IDECK_STEAM_WEBHELPER_ARGS=
 if [ -r /var/lib/ideck/steam.env ]; then
     # shellcheck disable=SC1091
     . /var/lib/ideck/steam.env
 fi
 # Read by steam-path/taskset when it starts steamwebhelper ("zink": the web
 # helper's OpenGL runs on Vulkan through Mesa's Zink; experimental).
-export IDECK_STEAM_WEBHELPER_GL
+export IDECK_STEAM_WEBHELPER_GL IDECK_STEAM_WEBHELPER_ARGS
 
 # Steam's steamwebhelper.sh pins Steam's UI to CPUs 2-6 (taskset 0x7c), the
 # big cores of Valve's Steam Frame: 2 of 4 vCPUs here. The taskset in
@@ -55,8 +58,9 @@ if ! "${bootstrap[@]}" --check; then
     fi
 fi
 
-# Steam's own Low Performance and Low Bandwidth library modes for every
-# signed-in account (no animations, blur or trailers; smaller images).
+# Steam's own light settings for every signed-in account: Low Performance
+# and Low Bandwidth library modes (no animations, blur or trailers; smaller
+# images), Reduce Motion, and no news window after sign-in.
 # Written before each start because Steam reads them at start.
 if [ "$IDECK_STEAM_LIGHT_LIBRARY" = 1 ]; then
     python3 /usr/lib/ideck/steam_prefs.py --light || true

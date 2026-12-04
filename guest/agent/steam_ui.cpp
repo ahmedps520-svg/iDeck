@@ -72,6 +72,40 @@ std::string chromium_process_type(const std::string& cmdline) {
     return "browser";
 }
 
+std::string chromium_switches(const std::string& cmdline, size_t limit) {
+    std::string out;
+    size_t pos = 0;
+    while (pos < cmdline.size()) {
+        size_t end = cmdline.find('\0', pos);
+        if (end == std::string::npos) end = cmdline.size();
+        if (cmdline.compare(pos, 2, "--") == 0 && end - pos > 2) {
+            if (!out.empty()) out += ' ';
+            out.append(cmdline, pos, end - pos);
+        }
+        pos = end + 1;
+    }
+    if (out.size() > limit) out.resize(limit);
+    return out;
+}
+
+bool valid_webhelper_args(const std::string& args) {
+    if (args.size() > 512) return false;
+    size_t word = 0;  // start of the current word
+    for (size_t i = 0; i <= args.size(); ++i) {
+        if (i == args.size() || args[i] == ' ') {
+            if (i == args.size() && args.empty()) return true;
+            if (i - word < 3 || args.compare(word, 2, "--") != 0) return false;
+            word = i + 1;
+            continue;
+        }
+        const char c = args[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                        || (c != '\0' && std::strchr("=,._/:+-", c) != nullptr);
+        if (!ok) return false;
+    }
+    return true;
+}
+
 std::vector<std::string> graphics_libraries(const std::string& maps) {
     static const char* names[] = {"libvulkan_virtio", "libvulkan_lvp", "libvulkan_radeon", "libgallium",
                                   "libGLX_mesa",     "libEGL_mesa",   "libvulkan.so",     "libGLESv2",
@@ -96,7 +130,11 @@ Json webhelper_report() {
         if (trimmed(read_text(dir + "/comm", 64)) != "steamwebhelper") continue;
         Json p = Json::object();
         p.set("pid", static_cast<int>(pid));
-        p.set("type", chromium_process_type(read_text(dir + "/cmdline", 16384)));
+        const std::string cmdline = read_text(dir + "/cmdline", 16384);
+        const std::string type = chromium_process_type(cmdline);
+        p.set("type", type);
+        // What Steam (and steam-path/taskset) started Chromium with.
+        if (type == "browser") p.set("switches", chromium_switches(cmdline));
         Json libs = Json::array();
         for (const auto& l : graphics_libraries(read_text(dir + "/maps", 4 << 20))) libs.push(l);
         p.set("graphics", std::move(libs));

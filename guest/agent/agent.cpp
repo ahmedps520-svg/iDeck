@@ -202,7 +202,14 @@ Reply execute_slow(const Job& job) {
         int limit = static_cast<int>(a["limit"].as_int(15));
         interval = interval < 200 ? 200 : (interval > 10000 ? 10000 : interval);
         limit = limit < 1 ? 1 : (limit > 100 ? 100 : limit);
-        rep.result = agent::top_processes(interval, static_cast<size_t>(limit));
+        // "threads_of": command names whose busiest threads are listed too.
+        std::vector<std::string> threads_of;
+        if (a["threads_of"].is_array()) {
+            for (const Json& name : a["threads_of"].items()) {
+                if (name.is_string() && threads_of.size() < 4) threads_of.push_back(name.as_string());
+            }
+        }
+        rep.result = agent::top_processes(interval, static_cast<size_t>(limit), threads_of);
         return rep;
     }
     if (job.op == "steam.package") {
@@ -257,6 +264,13 @@ Reply execute_slow(const Job& job) {
         std::string gl = a["webhelper_zink"].as_bool(false) ? "zink" : "";
         if (a["webhelper_gl"].string_or("") == "zink-cpu") gl = "zink-cpu";
         env += "IDECK_STEAM_WEBHELPER_GL=" + gl + "\n";
+        // Extra Chromium switches for steamwebhelper, replacing the
+        // launcher's own (CI A/B runs; the app does not send this).
+        if (a["webhelper_args"].is_string()) {
+            const std::string extra = a["webhelper_args"].as_string();
+            if (!agent::valid_webhelper_args(extra)) return fail("webhelper_args: switches starting with -- only");
+            env += "IDECK_STEAM_WEBHELPER_ARGS=\"" + extra + "\"\n";
+        }
         // /var/lib/ideck is read by the launcher; the copy on the library
         // disk survives runtime updates (system disk replacement).
         const std::string paths[] = {std::string(kStateDir) + "/steam.env", "/home/.ideck/steam.env"};

@@ -73,6 +73,38 @@ class TopSummaryTests(unittest.TestCase):
         self.assertEqual(s["webhelper_cpus_allowed"], [])
         self.assertEqual(s["by_command"], [])
         self.assertIsNone(s["webhelper"])
+        self.assertEqual(s["steam_busiest"], [])
+        self.assertEqual(s["webhelper_busiest"], [])
+
+    def test_busiest_processes_keep_their_threads_and_cpu_time(self):
+        threads = [{"name": "CrBrowserMain", "cpu": 6.0}, {"name": "ThreadPoolForeg", "cpu": 2.0}]
+        top = {"processes": [
+            {"pid": 12, "comm": "steam", "cpu": 14.4, "cpu_s": 41.5, "threads_top": [{"name": "steam", "cpu": 9.0}]},
+            {"pid": 10, "comm": "steamwebhelper", "cpu": 9.2, "cpu_s": 30.1, "threads_top": threads},
+            {"pid": 11, "comm": "steamwebhelper", "cpu": 4.6, "cpu_s": 12.0},
+            {"pid": 13, "comm": "steamwebhelper", "cpu": 2.8},
+            {"pid": 14, "comm": "steamwebhelper", "cpu": 0.0},
+        ]}
+        s = h.top_summary(top)
+        self.assertEqual(s["steam_busiest"],
+                         [{"pid": 12, "cpu": 14.4, "cpu_s": 41.5, "threads": [{"name": "steam", "cpu": 9.0}]}])
+        self.assertEqual([p["pid"] for p in s["webhelper_busiest"]], [10, 11, 13])
+        self.assertEqual(s["webhelper_busiest"][0]["threads"], threads)
+        self.assertIsNone(s["webhelper_busiest"][1]["threads"])
+
+
+class LightAb(unittest.TestCase):
+    def test_switch_sets_are_what_the_agent_accepts(self):
+        # guest/agent/steam_ui.cpp, valid_webhelper_args.
+        allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:+-")
+        labels = [label for label, _ in h.LIGHT_AB]
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertEqual((h.LIGHT_AB[0][1], h.LIGHT_AB[-1][1]), ("", ""))  # the control, twice
+        for label, switches in h.LIGHT_AB:
+            self.assertLessEqual(len(switches), 512, label)
+            for word in (switches.split(" ") if switches else []):
+                self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
+                self.assertLessEqual(set(word), allowed, (label, word))
 
 
 class SteamWindowSettled(unittest.TestCase):

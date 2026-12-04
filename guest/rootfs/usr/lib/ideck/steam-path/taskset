@@ -31,6 +31,16 @@ if [ "$#" -ge 2 ] && [ "${2##*/}" = steamwebhelper ]; then
             # swapchain (X11 WSI), which Venus and lavapipe both provide.
             unset LIBGL_KOPPER_DISABLE ;;
     esac
+    # Extra Chromium switches: ideck-steam-launch's own, or the ones a CI A/B
+    # run set (steam.configure "webhelper_args"). Words are separated by
+    # spaces; a "+" inside a word stands for a space, for a switch whose value
+    # is a list (--js-flags=--a+--b). They come after Steam's own switches,
+    # and Chromium uses the last of two equal ones.
+    set -f
+    for extra in ${IDECK_STEAM_WEBHELPER_ARGS:-}; do
+        set -- "$@" "$(printf '%s' "$extra" | tr '+' ' ')"
+    done
+    set +f
     exec "$@"
 fi
 exec /usr/bin/taskset "$@"

@@ -71,7 +71,11 @@ std::string status_value(const std::string& status, const std::string& key);
 // Processes by CPU use over `interval_ms` (percent of one vCPU), each with
 // its nice value, thread count, resident size and allowed CPUs, plus totals
 // per command name. Blocks for the interval.
-ideck::Json top_processes(int interval_ms, size_t limit);
+// "cpu_s" is the CPU time a process has used since it started, which for
+// Steam right after its window appears is what the start cost.
+// `threads_of`: processes with one of these command names also list their
+// busiest threads by name ("threads_top"), to see what an idle Steam does.
+ideck::Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>& threads_of = {});
 
 // Compares an ideck-fpcheck result (bench/fpcheck.c) with one recorded on
 // real hardware. "match" is true when every instruction pattern and the

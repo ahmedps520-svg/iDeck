@@ -50,6 +50,16 @@ std::string chromium_process_type(const std::string& cmdline);
 std::vector<std::string> graphics_libraries(const std::string& maps);
 // Every steamwebhelper process with its role and graphics libraries.
 ideck::Json webhelper_report();
+// The Chromium switches (arguments starting with "--") of a /proc cmdline,
+// space-separated and cut at `limit` characters. Steam's own single-dash
+// arguments are left out: one of them is the account's Steam ID.
+std::string chromium_switches(const std::string& cmdline, size_t limit = 3000);
+// Extra switches for steamwebhelper as steam.configure accepts them: words
+// separated by single spaces, each starting with "--", from letters, digits
+// and = , . _ / : + - only. The text goes into a shell file between double
+// quotes, so nothing the shell expands is allowed. A "+" stands for a space
+// inside one switch (--js-flags=--a+--b). Empty is valid: no extra switches.
+bool valid_webhelper_args(const std::string& args);
 
 class SteamUi {
 public:

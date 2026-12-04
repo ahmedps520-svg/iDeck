@@ -219,10 +219,34 @@ def parse_jit_info(text: str) -> dict:
     return out
 
 
+# --steam-light-ab: label and extra switches for steamwebhelper ("+" is a
+# space inside one switch). Each is a way Chromium could do less work on an
+# emulated CPU; none is used by default until it shows a gain here.
+LIGHT_AB = [
+    ("base", ""),
+    # V8 without any JIT compiler: no code generation, so QEMU has no new
+    # guest code to translate and none to throw away when V8 rewrites it.
+    ("jitless", "--js-flags=--jitless"),
+    # V8 without its optimising compilers (interpreter and baseline only).
+    ("no-opt", "--js-flags=--no-maglev+--no-turbofan"),
+    # The display compositor inside the browser process: one process fewer.
+    ("inproc-gpu", "--in-process-gpu"),
+    # Less to draw: greyscale text, no animations, scrolling in one step.
+    ("lean-draw", "--disable-lcd-text --force-prefers-reduced-motion --disable-smooth-scrolling"),
+    ("base-again", ""),
+]
+
+
 def top_summary(top: dict) -> dict:
     """The agent's `top` reply cut down to what matters for Steam's UI."""
     procs = top.get("processes", []) or []
     helpers = [p for p in procs if str(p.get("comm", "")).startswith("steamwebhelper")]
+
+    def busiest(comm: str) -> list:
+        # Processes come sorted by CPU; "threads" names what each one is doing.
+        return [{"pid": p.get("pid"), "cpu": p.get("cpu"), "cpu_s": p.get("cpu_s"), "threads": p.get("threads_top")}
+                for p in procs if p.get("comm") == comm][:3]
+
     return {
         "cpu_percent": top.get("cpu_percent"),
         "online_cpus": top.get("online_cpus"),
@@ -232,6 +256,8 @@ def top_summary(top: dict) -> dict:
         # All steamwebhelper processes (by_command covers every process).
         "webhelper": next(({"processes": g.get("processes"), "cpu": g.get("cpu"), "rss_mb": g.get("rss_mb")}
                            for g in top.get("by_command") or [] if g.get("comm") == "steamwebhelper"), None),
+        "steam_busiest": busiest("steam"),
+        "webhelper_busiest": busiest("steamwebhelper"),
     }
 
 
@@ -271,6 +297,8 @@ def main() -> int:
                     help="TCG translation cache (tb-size); the iPad uses 384 for a 4 GiB guest")
     ap.add_argument("--steam-pin-ab", action="store_true",
                     help="restart Steam with and without Steam's CPU pinning of steamwebhelper and time its window")
+    ap.add_argument("--steam-light-ab", action="store_true",
+                    help="restart Steam with each set of extra Chromium switches in LIGHT_AB and time its window")
     ap.add_argument("--steam-zink-check", action="store_true",
                     help="restart Steam with its UI on the GPU through Zink and check that the window draws")
     a = ap.parse_args()
@@ -501,7 +529,8 @@ def main() -> int:
 
         def top(label: str) -> dict:
             try:
-                t = agent.request("top", {"interval_ms": 5000, "limit": 40}, timeout=60)
+                t = agent.request("top", {"interval_ms": 5000, "limit": 40,
+                                          "threads_of": ["steam", "steamwebhelper"]}, timeout=60)
                 (a.report / f"top-{label}.json").write_text(json.dumps(t, indent=2))
                 s = top_summary(t)
             except Exception as e:  # noqa: BLE001
@@ -593,6 +622,9 @@ def main() -> int:
                             if screenshot(f"screen-ab-{label}-later") > 25000:
                                 res["redrawn_after_s"] = round(time.time() - t_blank, 1)
                                 break
+                    # cpu_s in the top is CPU time since each process
+                    # started: with top_at_s, what this start cost.
+                    res["top_at_s"] = round(time.time() - t_start, 1)
                     res["top"] = top(f"ab-{label}")
                     res["cpu_60s"] = cpu_average(60)
             except Exception as e:  # noqa: BLE001
@@ -611,6 +643,26 @@ def main() -> int:
                 "unpinned": restart_timing("unpinned", {"pin_webhelper": False}),
             }
             jit("after-pin-ab")
+        if a.steam_light_ab and window_seen_at is not None:
+            # Chromium switches for Steam's UI, one set per restart, added by
+            # steam-path/taskset. "base" runs first and last: the difference
+            # between those two is the noise of this measurement.
+            ab: dict = {}
+            for label, switches in LIGHT_AB:
+                res = restart_timing(f"light-{label}", {"webhelper_args": switches})
+                try:
+                    helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
+                    got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
+                    res["browser_switches"] = got
+                    res["switches_applied"] = all(w.replace("+", " ") in (got or "") for w in switches.split())
+                    res["helper_processes"] = len(helpers)
+                except Exception as e:  # noqa: BLE001
+                    res["webhelpers_error"] = str(e)
+                ab[label] = res
+            report["light_ab"] = ab
+            log("steam-light-ab", {k: {f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
+                                                             "still_drawn", "error")} for k, v in ab.items()})
+            jit("after-light-ab")
         if a.steam_zink_check and window_seen_at is not None:
             # GPU-drawn Steam UI through Zink. CI's Vulkan is lavapipe (CPU),
             # so this checks that the window draws, not how fast.

@@ -291,30 +291,51 @@ std::string status_value(const std::string& status, const std::string& key) {
     return {};
 }
 
-Json top_processes(int interval_ms, size_t limit) {
+Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>& threads_of) {
     Json r = Json::object();
 #if defined(__linux__)
-    auto sample = [] {
-        std::map<int, ProcStat> m;
+    struct Sample {
+        std::map<int, ProcStat> procs;
+        std::map<std::pair<int, int>, ProcStat> threads;  // (pid, tid), for `threads_of` only
+    };
+    auto numeric = [](const char* name) {
+        char* end = nullptr;
+        long n = std::strtol(name, &end, 10);
+        return (!end || *end || n <= 0) ? 0 : static_cast<int>(n);
+    };
+    auto sample = [&] {
+        Sample s;
         DIR* d = opendir("/proc");
-        if (!d) return m;
+        if (!d) return s;
         while (dirent* e = readdir(d)) {
-            char* end = nullptr;
-            long pid = std::strtol(e->d_name, &end, 10);
-            if (!end || *end || pid <= 0) continue;
+            int pid = numeric(e->d_name);
+            if (!pid) continue;
+            const std::string dir = "/proc/" + std::string(e->d_name);
             ProcStat st;
-            if (parse_proc_stat(read_text("/proc/" + std::string(e->d_name) + "/stat", 4096), st)) {
-                m[static_cast<int>(pid)] = st;
+            if (!parse_proc_stat(read_text(dir + "/stat", 4096), st)) continue;
+            s.procs[pid] = st;
+            if (std::find(threads_of.begin(), threads_of.end(), st.comm) == threads_of.end()) continue;
+            DIR* td = opendir((dir + "/task").c_str());
+            if (!td) continue;
+            while (dirent* te = readdir(td)) {
+                int tid = numeric(te->d_name);
+                ProcStat ts;
+                if (tid && parse_proc_stat(read_text(dir + "/task/" + te->d_name + "/stat", 4096), ts)) {
+                    s.threads[{pid, tid}] = ts;
+                }
             }
+            closedir(td);
         }
         closedir(d);
-        return m;
+        return s;
     };
     auto cpu_a = read_cpu_times();
-    auto a = sample();
+    Sample before = sample();
     std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
     auto cpu_b = read_cpu_times();
-    auto b = sample();
+    Sample after = sample();
+    const auto& a = before.procs;
+    const auto& b = after.procs;
     const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
     const double page_mb = static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
     const double secs = interval_ms / 1000.0;
@@ -330,7 +351,9 @@ Json top_processes(int interval_ms, size_t limit) {
         double cpu = 0;
         int processes = 0;
         uint64_t rss_pages = 0;  // RSS counts shared pages in every process
+        uint64_t ticks = 0;      // CPU time since each process started
     };
+    auto seconds = [&](uint64_t ticks) { return hz > 0 ? round1(static_cast<double>(ticks) / hz) : 0.0; };
     std::map<std::string, Group> by_comm;
     for (const auto& [pid, st] : b) {
         auto it = a.find(pid);
@@ -342,6 +365,7 @@ Json top_processes(int interval_ms, size_t limit) {
         g.cpu += cpu;
         g.processes += 1;
         g.rss_pages += st.rss_pages;
+        g.ticks += st.ticks;
     }
     std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.cpu > y.cpu; });
 
@@ -357,6 +381,28 @@ Json top_processes(int interval_ms, size_t limit) {
         p.set("threads", row.st->threads);
         p.set("rss_mb", round1(static_cast<double>(row.st->rss_pages) * page_mb));
         p.set("cpus", status_value(status, "Cpus_allowed_list"));
+        p.set("cpu_s", seconds(row.st->ticks));
+        // Threads of this process, busiest first (names are cut to 15
+        // characters by the kernel; several threads may share one).
+        std::vector<std::pair<double, std::string>> threads;
+        for (auto it = after.threads.lower_bound({row.pid, 0});
+             it != after.threads.end() && it->first.first == row.pid; ++it) {
+            auto was = before.threads.find(it->first);
+            uint64_t d = (was != before.threads.end() && it->second.ticks >= was->second.ticks)
+                             ? it->second.ticks - was->second.ticks : 0;
+            if (d > 0) threads.push_back({hz > 0 ? 100.0 * static_cast<double>(d) / (hz * secs) : 0.0, it->second.comm});
+        }
+        if (!threads.empty()) {
+            std::sort(threads.begin(), threads.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            Json list = Json::array();
+            for (size_t t = 0; t < threads.size() && t < 6; ++t) {
+                Json e = Json::object();
+                e.set("name", threads[t].second);
+                e.set("cpu", round1(threads[t].first));
+                list.push(std::move(e));
+            }
+            p.set("threads_top", std::move(list));
+        }
         procs.push(std::move(p));
     }
     std::vector<std::pair<std::string, Group>> groups(by_comm.begin(), by_comm.end());
@@ -368,6 +414,7 @@ Json top_processes(int interval_ms, size_t limit) {
         e.set("cpu", round1(groups[i].second.cpu));
         e.set("processes", groups[i].second.processes);
         e.set("rss_mb", round1(static_cast<double>(groups[i].second.rss_pages) * page_mb));
+        e.set("cpu_s", seconds(groups[i].second.ticks));
         g.push(std::move(e));
     }
     auto total = cpu_usage(cpu_a, cpu_b);
@@ -379,6 +426,7 @@ Json top_processes(int interval_ms, size_t limit) {
 #else
     (void)interval_ms;
     (void)limit;
+    (void)threads_of;
 #endif
     return r;
 }

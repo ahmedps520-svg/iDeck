@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
-"""Sets Steam's library performance settings before the client starts.
+"""Sets Steam's own light-interface settings before the client starts.
 
   steam_prefs.py --light     (run by ideck-steam-launch as user deck)
 
 Steam's client settings name their store and key (SteamDatabase/Protobufs,
 steammessages_clientsettings.proto):
 
-  library_low_perf_mode       ConfigStore_UserLocal  "LibraryLowPerfMode"
-  library_low_bandwidth_mode  ConfigStore_UserLocal  "LibraryLowBandwidthMode"
+  library_low_perf_mode        ConfigStore_UserLocal  "LibraryLowPerfMode"
+  library_low_bandwidth_mode   ConfigStore_UserLocal  "LibraryLowBandwidthMode"
+  accessibility_reduce_motion  ConfigStore_UserLocal  "Accessibility/ReduceMotion"
+  enable_marketing_messages    ConfigStore_UserLocal  "news\\NotifyAvailableGames"
 
 The UserLocal store is userdata/<account>/config/localconfig.vdf, root key
-"UserLocalConfigStore"; names without a "system\\" style prefix sit directly
-under the root. Low Performance Mode turns off the library's animations,
-blur and trailers; Low Bandwidth Mode loads smaller images and no animated
-content. Under emulation those are the most expensive things Steam's
-software-drawn UI does (Skia's floating-point raster and image decoding).
+"UserLocalConfigStore". A name with "/" or "\\" in it is a path of blocks;
+other names sit directly under the root.
+- Low Performance Mode turns off the library's animations, blur and
+  trailers; Low Bandwidth Mode loads smaller images and no animated content.
+- Reduce Motion (Settings > Accessibility) limits animations in the rest of
+  the client.
+- NotifyAvailableGames off: no news window after sign-in (Settings >
+  Interface, "Notify me about additions or changes to my games...").
+Under emulation, drawing is the most expensive thing Steam's software-drawn
+UI does (Skia's floating-point raster and image decoding), and every frame
+of an animation is drawn again.
 
 Only these keys are changed. The rest of the file keeps its exact bytes, so
 nothing Steam wrote is reformatted or lost. Steam reads the file at start
-and writes it back on exit with the values it loaded.
+and writes it back on exit with the values it loaded. Settings in Steam's
+roaming store (they follow the account to other computers) are not touched.
 """
 import argparse
 import os
@@ -27,7 +36,12 @@ import tempfile
 from pathlib import Path
 
 STEAM = Path.home() / ".local" / "share" / "Steam"
-LIGHT = {"LibraryLowPerfMode": "1", "LibraryLowBandwidthMode": "1"}
+LIGHT = {
+    "LibraryLowPerfMode": "1",
+    "LibraryLowBandwidthMode": "1",
+    "Accessibility/ReduceMotion": "1",
+    "news/NotifyAvailableGames": "0",
+}
 
 
 def _tokens(text: str):
@@ -62,10 +76,20 @@ def _tokens(text: str):
             i = j
 
 
-def set_root_values(text: str, values: dict, root: str = "UserLocalConfigStore") -> str:
-    """Sets string values directly under `root`, keeping every other byte."""
+def _render(tree: dict, depth: int, nl: str) -> str:
+    out = []
+    for key, value in tree.items():
+        tabs = "\t" * depth
+        if isinstance(value, dict):
+            out.append(f'{tabs}"{key}"{nl}{tabs}{{{nl}{_render(value, depth + 1, nl)}{tabs}}}{nl}')
+        else:
+            out.append(f'{tabs}"{key}"\t\t"{value}"{nl}')
+    return "".join(out)
+
+
+def _edit(text: str, values: dict, root: str):
+    """Returns (new text, {key: the value it had, None if it was absent})."""
     toks = list(_tokens(text))
-    # Find `"root" {`.
     start = None
     for k in range(len(toks) - 1):
         if toks[k][0] == "str" and toks[k][3] == root and toks[k + 1][0] == "{":
@@ -73,43 +97,70 @@ def set_root_values(text: str, values: dict, root: str = "UserLocalConfigStore")
             break
     if start is None:
         raise ValueError(f"no {root} block")
-    edits = []  # (begin, end, replacement), applied back to front
-    seen = set()
-    depth = 1
+    # Names compare without case, as in Steam's KeyValues ("News" is "news").
+    want = {tuple(part.lower() for part in key.split("/")): key for key in values}
+    before = {key: None for key in values}
+    edits = []    # (begin, end, replacement), applied back to front
+    closes = {}   # path of a block below the root -> offset of its "}"
+    path = []     # the blocks we are inside
     k = start
-    close_at = None
     while k < len(toks):
-        kind, b, e, val = toks[k]
+        kind, b, _, val = toks[k]
         if kind == "}":
-            depth -= 1
-            if depth == 0:
-                close_at = b
+            # Of two blocks with one name Steam reads the first.
+            closes.setdefault(tuple(path), b)
+            if not path:
                 break
+            path.pop()
             k += 1
-        elif kind == "{":
-            depth += 1
+        elif kind == "{":  # a block without a name
+            path.append("")
             k += 1
-        elif depth == 1 and k + 1 < len(toks) and toks[k + 1][0] == "str":
-            # key "value" at the root level
-            if val in values:
-                vb, ve = toks[k + 1][1], toks[k + 1][2]
-                edits.append((vb, ve, f'"{values[val]}"'))
-                seen.add(val)
+        elif k + 1 < len(toks) and toks[k + 1][0] == "{":
+            path.append(val.lower())
+            k += 2
+        elif k + 1 < len(toks) and toks[k + 1][0] == "str":
+            key = want.get(tuple(path) + (val.lower(),))
+            if key is not None and before[key] is None:
+                before[key] = toks[k + 1][3]
+                edits.append((toks[k + 1][1], toks[k + 1][2], f'"{values[key]}"'))
             k += 2
         else:
             k += 1
-    if close_at is None:
+    if () not in closes:
         raise ValueError(f"unterminated {root} block")
-    missing = [key for key in values if key not in seen]
-    if missing:
-        nl = "\r\n" if "\r\n" in text else "\n"
-        insert = "".join(f'\t"{key}"\t\t"{values[key]}"{nl}' for key in missing)
-        # Before the closing brace, at the start of its line.
+    # Missing keys go to the end of the deepest block that exists, with any
+    # blocks still needed around them.
+    pending = {}
+    for lowered, key in want.items():
+        if before[key] is not None:
+            continue
+        depth = next(n for n in range(len(lowered) - 1, -1, -1) if lowered[:n] in closes)
+        node = pending.setdefault(lowered[:depth], {})
+        names = key.split("/")
+        for name in names[depth:-1]:
+            node = node.setdefault(name, {})
+        node[names[-1]] = values[key]
+    nl = "\r\n" if "\r\n" in text else "\n"
+    for anchor, tree in pending.items():
+        close_at = closes[anchor]
         line_start = text.rfind("\n", 0, close_at) + 1
-        edits.append((line_start, line_start, insert))
+        body = _render(tree, len(anchor) + 1, nl)
+        if text[line_start:close_at].strip():  # the "}" shares its line
+            edits.append((close_at, close_at, nl + body + "\t" * len(anchor)))
+        else:
+            edits.append((line_start, line_start, body))
     for b, e, rep in sorted(edits, reverse=True):
         text = text[:b] + rep + text[e:]
-    return text
+    return text, before
+
+
+def set_values(text: str, values: dict, root: str = "UserLocalConfigStore") -> str:
+    """Sets string values under `root`, keeping every other byte.
+
+    A key is a name directly under the root or a "/"-separated path of
+    blocks ("news/NotifyAvailableGames")."""
+    return _edit(text, values, root)[0]
 
 
 def apply(values: dict, steam: Path = STEAM) -> list:
@@ -117,7 +168,7 @@ def apply(values: dict, steam: Path = STEAM) -> list:
     for cfg in sorted((steam / "userdata").glob("*/config/localconfig.vdf")):
         try:
             old = cfg.read_text(encoding="utf-8")
-            new = set_root_values(old, values)
+            new, before = _edit(old, values, "UserLocalConfigStore")
         except (OSError, UnicodeDecodeError, ValueError) as e:
             print(f"steam_prefs: {cfg}: {e}", file=sys.stderr)
             continue
@@ -127,16 +178,21 @@ def apply(values: dict, steam: Path = STEAM) -> list:
                 f.write(new)
             os.replace(tmp, cfg)
             changed.append(str(cfg))
+            # What Steam had there: a key Steam wrote itself confirms where
+            # it keeps that setting.
+            was = ", ".join(f"{key} was {'absent' if before[key] is None else before[key]}"
+                            for key in values if before[key] != values[key])
+            print(f"steam_prefs: light settings written ({was})")
     return changed
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--light", action="store_true", help="Low Performance and Low Bandwidth library modes on")
+    ap.add_argument("--light", action="store_true",
+                    help="Low Performance and Low Bandwidth library modes and Reduce Motion on, news window off")
     a = ap.parse_args(argv)
     if a.light:
-        for path in apply(LIGHT):
-            print(f"steam_prefs: light library settings written to {path}")
+        apply(LIGHT)
     return 0
 
 
