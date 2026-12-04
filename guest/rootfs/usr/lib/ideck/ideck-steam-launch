@@ -93,6 +93,12 @@ if [ "$IDECK_STEAM_LIGHT" = 1 ]; then
     ) &
 fi
 
+# What a game launch waits for between Play and the game's own code: one
+# line per change into this unit's journal (linux-steam.log on the iPad).
+# It only lists /proc every two seconds, at the lowest priority, and ends
+# with this unit.
+nice -n 19 python3 /usr/lib/ideck/steam_launch_trace.py &
+
 # In-game FPS / frame-time overlay (MangoHud Vulkan layer; inherited by games).
 if [ "$IDECK_MANGOHUD" = 1 ]; then
     export MANGOHUD=1
