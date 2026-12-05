@@ -221,6 +221,8 @@ def _follow(reaper: int, app_id: str, hz: float) -> None:
 def main() -> int:
     hz = float(os.sysconf("SC_CLK_TCK"))
     seen = set(_pids())
+    # One line per Steam start, so the log shows that the trace is running.
+    print("launch-trace: watching for game launches", flush=True)
     recent = {}     # pid -> looks left
     while True:
         time.sleep(POLL_S)

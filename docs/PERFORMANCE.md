@@ -185,6 +185,21 @@ Tested: `-cef-disable-site-isolation -cef-force-opaque-backgrounds -cef-disable-
 - The web helper used 7 processes and 1534 MB without them, and 8 processes and 1450 MB with them.
 - Not used.
 
+## What Steam uses when nothing happens (CI, runtime 0.1.14)
+
+Run 45356882414: 4 vCPUs, software-drawn UI, engine options on, Steam at its sign-in window. Measured by the agent's `top`, in percent of one vCPU:
+
+| Program | CPU | Notes |
+|---|---|---|
+| `steamwebhelper` (7 processes) | 16.6 to 16.8% | browser process 9.2%, renderer 4.6%, GPU process (the software compositor) 2.8% |
+| `steam` (the client, 44 threads) | 10.8 to 14.4% | |
+| `ideck-agent` | 4.8 to 5.6% | partly the measurement itself |
+| Xorg | 1.0% | |
+
+- All of Linux together: 7.7 to 8.9% of the 4 vCPUs.
+- Minimising the window did not lower it: 10.8% while away, 8.8 and 9.0% while visible. At the sign-in window the idle work is not drawing.
+- The sign-in window came 60.5 s after a restart. By then QEMU had thrown away 129,810 of 893,319 translated blocks (`tb_invalidate`): V8 rewrites the machine code it generates, and each rewrite costs the translations of that page.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

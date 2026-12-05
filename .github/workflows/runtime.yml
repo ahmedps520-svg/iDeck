@@ -204,7 +204,9 @@ jobs:
           path: dist
           compression-level: 0
       - name: Publish release
-        if: github.event_name == 'push' || inputs.publish
+        # Never an image whose boot test failed (that step may fail without
+        # ending the job, so its artifacts are still uploaded).
+        if: (github.event_name == 'push' || inputs.publish) && steps.boot.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

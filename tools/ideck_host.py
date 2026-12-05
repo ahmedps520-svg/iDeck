@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -222,17 +223,16 @@ def parse_jit_info(text: str) -> dict:
 # --steam-light-ab: label and extra switches for steamwebhelper ("+" is a
 # space inside one switch). Each is a way Chromium could do less work on an
 # emulated CPU; none is used by default until it shows a gain here.
+# Measured in run 47438014152 and not better than "base" (docs/PERFORMANCE.md):
+#   --js-flags=--jitless (no JIT compiler at all: typed text was not on
+#     screen 10 s after the last key),
+#   --in-process-gpu (one process fewer, same times),
+#   --disable-lcd-text --force-prefers-reduced-motion --disable-smooth-scrolling.
 LIGHT_AB = [
     ("base", ""),
-    # V8 without any JIT compiler: no code generation, so QEMU has no new
-    # guest code to translate and none to throw away when V8 rewrites it.
-    ("jitless", "--js-flags=--jitless"),
-    # V8 without its optimising compilers (interpreter and baseline only).
+    # V8 without its optimising compilers (interpreter and baseline only):
+    # less generated code for QEMU to translate and throw away again.
     ("no-opt", "--js-flags=--no-maglev+--no-turbofan"),
-    # The display compositor inside the browser process: one process fewer.
-    ("inproc-gpu", "--in-process-gpu"),
-    # Less to draw: greyscale text, no animations, scrolling in one step.
-    ("lean-draw", "--disable-lcd-text --force-prefers-reduced-motion --disable-smooth-scrolling"),
     ("base-again", ""),
 ]
 
@@ -704,10 +704,27 @@ def main() -> int:
                 for ev in qmp_click_events(*TYPING_FIELD, 1280, 720):
                     qmp.run("input-send-event", ev)
                 time.sleep(0.5)
-                for ev in qmp_key_events(TYPING_TEXT):
-                    qmp.run("input-send-event", ev)
-                    time.sleep(0.05)
-                res["typed_in_s"] = round(time.time() - t1, 1)
+
+                def type_text() -> None:
+                    for ev in qmp_key_events(TYPING_TEXT):
+                        qmp.run("input-send-event", ev)
+                        time.sleep(0.05)
+                    res["typed_in_s"] = round(time.time() - t1, 1)
+
+                # The keys go in from a second thread (nothing else uses QMP
+                # meanwhile), so the agent can sample which threads of Steam
+                # and its web helper do the work while they arrive.
+                typer = threading.Thread(target=type_text, daemon=True)
+                typer.start()
+                try:
+                    during = agent.request("top", {"interval_ms": 12000, "limit": 40,
+                                                   "threads_of": ["steam", "steamwebhelper"]}, timeout=60)
+                    (a.report / f"top-typing-{label}.json").write_text(json.dumps(during, indent=2))
+                    s = top_summary(during)
+                    res["while_typing"] = {k: s.get(k) for k in ("cpu_percent", "steam_busiest", "webhelper_busiest")}
+                except Exception as e:  # noqa: BLE001
+                    res["while_typing"] = {"error": str(e)}
+                typer.join(120)
                 agent.wait_event("__none__", max(1, window - (time.time() - t1)))
                 c2, t2 = used(), time.time()
                 res["cpu_s"] = typing_extra_cpu(c0, c1, c2, t1 - t0, t2 - t1)

@@ -665,6 +665,42 @@ engine options.**
 **Build 46 was installed with iloader on 2026-11-25** ("Operation completed").
 It has not been started yet.
 
+### Steam on the iPad: where its time goes (build 42 logs, read 2026-12-04)
+
+From `Logs-build42` (`linux-steam.log`, `ideck.log`): runtime 0.1.14, 6 vCPUs,
+1280×720, engine options off.
+
+- **Every light switch iDeck had was already on.** Steam ran as `steam
+  -noverifyfiles -cef-disable-gpu -cef-disable-gpu-compositing -nofriendsui
+  -nochatui -no-cef-sandbox steam://open/minigameslist`.
+- **Start: 33 s from the service to the window.** Times since Linux booted:
+  - 9.2 s: `ideck-steam.service` starts.
+  - 14.1 s: Steam starts `steam-runtime-launcher-service`, which is not in the
+    ARM64 client's PATH. It ends after 1 s and Steam disables it.
+  - 14.8 and 15.3 s: `steamrtarm32/gldriverquery` and `vulkandriverquery` are
+    not found (the ARM64 client has no `steamrtarm32`).
+  - 15.7 to 18.1 s: Steam uploads an assert minidump to Valve, at every start.
+    The answer is `Discarded=1`. What asserts is not in the log.
+  - 28.6 s: `xdg-user-dir` not found.
+  - 42.1 s: the window (`Desktop state changed`).
+- **Game launch: 50 s between Play and the game's own code, mostly idle.**
+  - 288.2 s: Steam's `reaper` for Teeworlds (pid 923). By 289.3 s the launch
+    wrapper and two more processes run (pids 924 to 926).
+  - 338.0 s: the game's first line (pid 1048, `running on unix-linux-amd64`:
+    x86-64 through FEX).
+  - Steam's log has no line in between. 122 process IDs were used in that time
+    (processes and threads).
+  - Guest CPU in those 50 s: 15, 11, 8, 6 and 17% of 6 vCPUs. Before Play it
+    was 4 to 9%. 15% of 6 vCPUs is 0.9 of one vCPU, Steam's own idle work
+    included, so the launch mostly waits. What for is not known. CI cannot
+    repeat it: it has no account, and Steam's FEX tool is not part of the
+    client package.
+  - From runtime 0.1.15, `steam_launch_trace.py` writes `launch-trace` lines
+    into `linux-steam.log` for this: the chain of programs below the reaper,
+    the system call the last one is blocked in, their CPU time and the number
+    of processes started. The app copies the last 400 lines of Steam's
+    journal, so pull the logs soon after a launch.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |

@@ -149,7 +149,9 @@ class LoopTests(unittest.TestCase):
                 mock.patch.object(lt.os, "sysconf", lambda _: 100, create=True), contextlib.redirect_stdout(out):
             with self.assertRaises(_Stop):
                 lt.main()
-        return out.getvalue().splitlines()
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], "launch-trace: watching for game launches")
+        return lines[1:]
 
     def test_a_launch_that_waits_and_then_starts_the_game(self):
         steam = {515: (("steam", "S", 1, 500, 9), b"/steam/steam\0")}

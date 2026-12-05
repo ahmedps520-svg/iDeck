@@ -175,6 +175,13 @@ Reply execute_slow(const Job& job) {
         // to the unit's 30 s TimeoutStopSec, so waiting for a restart ran
         // past this call's own timeout and reported a failure (runtime
         // 0.1.5 boot test).
+        // A start the app asks for must not count against the unit's start
+        // limit (4 in 15 min, there to end a crash or failed-install loop):
+        // the fifth restart within 15 min left Steam stopped with
+        // "start-limit-hit" (CI run 47438014152; on the iPad every changed
+        // Steam switch in Settings is a restart). reset-failed clears that
+        // counter too.
+        if (verb != "stop") run_to_json({"systemctl", "reset-failed", "ideck-steam.service"}, 5000);
         rep.result = run_to_json({"systemctl", "--no-block", verb, "ideck-steam.service"}, 15000);
         if (rep.result["exit_code"].as_int() != 0) {
             return fail("systemctl " + verb + " failed: " + rep.result["output"].as_string());
