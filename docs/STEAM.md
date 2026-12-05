@@ -57,6 +57,41 @@ Build 29 with runtime 0.1.9.
 - The agent reads `/proc` directly and sets nice with `setpriority()`. It runs `xdotool` only on a state change, and every 6 s while away, as root: the X session allows `localuser:root`.
 - CI run 45183440240, software UI, sign-in window: guest CPU 6.3% shown, 7.3% hidden, 6.3% shown again. Runtime 0.1.10's software-UI run measured 11.6%, 9.6% and 10.3%. The window was minimised and restored as before.
 
+## Steam's own light settings (runtime 0.1.15)
+
+Before each start `steam_prefs.py --light` sets four of Steam's settings for every account that has signed in on this iPad (`userdata/*/config/localconfig.vdf`, block `UserLocalConfigStore`):
+
+| In Steam's Settings | Key | Value |
+|---|---|---|
+| Library › Low Performance Mode | `LibraryLowPerfMode` | 1 |
+| Library › Low Bandwidth Mode | `LibraryLowBandwidthMode` | 1 |
+| Accessibility › Reduce Motion | `Accessibility/ReduceMotion` | 1 |
+| Interface › Notify me about additions or changes to my games… | `news/NotifyAvailableGames` | 0 |
+
+- The names come from Steam's own settings list (`steammessages_clientsettings.proto` in SteamDatabase/Protobufs). A name with `/` is a block inside a block.
+- Only these keys change; every other byte of the file is kept. Settings that follow the account to other computers (Steam's roaming store) are not touched.
+- The file exists after the first sign-in, so the settings apply from the second start on.
+- **Not verified.** CI has no account, so whether Steam reads the two new keys as written is not known. The first start after the update logs what Steam had stored, for example `steam_prefs: light settings written (… Accessibility/ReduceMotion was absent, news/NotifyAvailableGames was 1)`. A value Steam wrote itself confirms the place.
+- Switch: Settings › Steam › Light Steam settings (builds up to 46 call it "Light library").
+
+## Game launch trace (runtime 0.1.15)
+
+On the iPad the game's own code started 50 s after Play, with Linux mostly idle and nothing in Steam's log ([TEST_RESULTS](TEST_RESULTS.md)). `steam_launch_trace.py` runs beside Steam at the lowest priority and looks at new processes every 2 s. When Steam's `reaper SteamLaunch AppId=…` appears it writes a line whenever the chain of programs below it changes, and at least every 10 s:
+
+```
+launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > FEXInterpreter(S ppoll) [/usr/bin/FEXInterpreter …/teeworlds] | also FEXServer | 5 processes, cpu 0.3s, 12 forks in 2s
+```
+
+- The chain follows the newest child at each level. `S` is sleeping, `R` running; the word after it is the system call the last program is blocked in.
+- `cpu` is what the launch's living processes used since the previous line, `forks` every process and thread Linux started in that time.
+- It stops following after 4 minutes, or once the chain has not changed for 1 minute.
+- The lines are in `linux-steam.log`. The app copies the last 400 lines of Steam's journal, so pull the logs soon after the launch.
+- Checked with a scripted process list (`guest/tests/test_steam_launch_trace.py`). No real game launch has been traced yet.
+
+## Restarts and the start limit
+
+`ideck-steam.service` allows 4 starts in 15 minutes, so a crash loop or a failing install ends. systemd counts every start, also the restarts the app asks for, and each changed Steam switch in Settings is one. Up to runtime 0.1.14 the fifth start in 15 minutes was refused (`start-limit-hit`) and Steam stayed stopped until the limit ran out. CI run 47438014152 hit this twice. From runtime 0.1.15 the agent clears the counter (`systemctl reset-failed`) before a start or restart it was asked for; restarts after a crash still count.
+
 ## GPU-drawn Steam UI (experimental, build 34+)
 
 Settings › Steam › **GPU-drawn Steam UI** starts Steam without `-cef-disable-gpu`, and gives only `steamwebhelper` `MESA_LOADER_DRIVER_OVERRIDE=zink` (set in `steam-path/taskset`).

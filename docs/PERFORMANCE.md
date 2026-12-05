@@ -200,6 +200,32 @@ Run 45356882414: 4 vCPUs, software-drawn UI, engine options on, Steam at its sig
 - Minimising the window did not lower it: 10.8% while away, 8.8 and 9.0% while visible. At the sign-in window the idle work is not drawing.
 - The sign-in window came 60.5 s after a restart. By then QEMU had thrown away 129,810 of 893,319 translated blocks (`tb_invalidate`): V8 rewrites the machine code it generates, and each rewrite costs the translations of that page.
 
+## Chromium and V8 switches for Steam's UI: none is faster (CI, 2026-12-04)
+
+Run 47438014152 (4 vCPUs, software-drawn UI, engine options on). `steam-path/taskset` can append extra switches to `steamwebhelper` (`IDECK_STEAM_WEBHELPER_ARGS`, empty by default). The boot test restarted Steam once per switch set and measured:
+- the time to the first frame and to the settled sign-in window;
+- the CPU time all web helper processes had used shortly after that;
+- what typing 150 letters into the account-name field costs: CPU time of `steam`, `steamwebhelper` and Xorg in the 25 s from the first key, less what 25 s cost idle just before. The keys arrive at about 10 per second and nothing is submitted.
+
+| Extra switches | First frame | Window | Web helper CPU since start (measured at) | Typing: extra CPU | Typed text on screen |
+|---|---|---|---|---|---|
+| none | 54.8 s | 60.9 s | 79.8 s (88.0 s) | 38.7 s | yes |
+| `--js-flags=--jitless` | 60.5 s | 66.5 s | 82.2 s (93.6 s) | 35.0 s | **no** |
+| `--in-process-gpu` | 56.5 s | 56.5 s | 76.9 s (83.5 s) | 39.1 s | yes |
+| `--disable-lcd-text --force-prefers-reduced-motion --disable-smooth-scrolling` | 54.7 s | 60.7 s | 75.0 s (87.8 s) | 39.9 s | yes |
+| none, again | 60.5 s | 66.6 s | 81.1 s (93.6 s) | 36.9 s | yes |
+
+- **Noise.** The screen is looked at about every 6 s, so the times come in steps (54.7 or 60.5 s). The two runs without switches are one step apart, and their typing cost differs by 1.8 s. Nothing in the table is outside that.
+- **Without V8's JIT compilers** the start was not faster, and the typed letters were still not on screen 9 s after the last key. The JIT stays on.
+- **`--in-process-gpu`** saves one process (6 instead of 7) and nothing else.
+- **The drawing switches** changed neither the window time nor the typing cost. The web helper had used 6% less CPU by the time the window stood (75.0 s against 79.8 s): one sample each, not enough to act on.
+- **`--js-flags=--no-maglev --no-turbofan`** did not run: that restart was the fifth in 15 minutes and systemd refused it (see [STEAM](STEAM.md#restarts-and-the-start-limit)).
+- **One typed letter costs about a quarter of a second of CPU** in the web helper (37 to 39 s for 150 letters); `steam` and Xorg add 1 to 3 s in total. That is what "Steam is slow" is made of on an emulated CPU. Which threads do that work is sampled from runtime 0.1.15's boot test on.
+- Idle, the web helper used 9.6 to 13.3 CPU-seconds per minute and `steam` 6.2 to 6.7.
+- Steam's own command line already contains `--enable-smooth-scrolling`, `--disable-gpu-compositing` and `--disable-component-update`.
+
+No switch became a default.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:
@@ -231,9 +257,9 @@ Ordered by expected gain. None of these has been measured yet.
    - per-game `TSOEnabled=0`, which FEX itself calls unstable;
    - `DiskCache`, FEX's code cache (FEX 2609; Valve enabled it for Proton Experimental ARM).
    - Open question: whether the FEX that Steam's ARM64 client runs reads these files. Needs a game test on the device.
-2. **Steam launch flags.** `-cef-disable-hang-timeouts`, `-cef-in-process-gpu`, `-cef-disable-site-isolation` and `-cef-disable-js-logging` exist in the client's option list. Each one needs an A/B run on the device; any of them could crash the web helper.
+2. **Steam launch flags.** `-cef-disable-hang-timeouts`, `-cef-in-process-gpu`, `-cef-disable-site-isolation` and `-cef-disable-js-logging` exist in the client's option list. Each one needs an A/B run on the device; any of them could crash the web helper. In CI neither the site-isolation and logging flags nor Chromium's `--in-process-gpu` changed anything (the two sections on switches above).
 3. ~~Keep Steam's UI idle while a game runs.~~ Done in build 29 by minimising Steam's windows and running `steamwebhelper` at nice 19 (see above). Not done: starting Steam with `-silent` once signed in. That would skip building the library window at startup, but CI cannot test it without an account.
-   - Steam's own **Low Performance Mode** (Settings › Library) turns off the library's animations and blur. In the client it is the setting `library_low_perf_mode`, which also turns on with `accessibility_reduce_motion`; steamclient stores it as `LibraryLowPerfMode`. It is per account, so CI cannot test presetting it; for now you switch it on yourself.
+   - Steam's own **Low Performance Mode** (Settings › Library) turns off the library's animations and blur. In the client it is the setting `library_low_perf_mode`, which also turns on with `accessibility_reduce_motion`; steamclient stores it as `LibraryLowPerfMode`. It is per account, so CI cannot test it. iDeck sets it before each start, with Low Bandwidth Mode (build 34) and, from runtime 0.1.15, Reduce Motion and no news window ([STEAM](STEAM.md#steams-own-light-settings-runtime-0115)).
 4. **`-noshaders` / no shader pre-caching.** Fossilize already runs at idle priority. Under MoltenVK the host compiles shaders anyway, so pre-caching is probably wasted work.
 5. **`-cpu max,pauth=off,sve=off,sme=off`.** It has E0PD and FEAT_MOPS, and glibc 2.41 uses MOPS `memcpy`, which QEMU implements with host `memmove`. It could raise memcpy further. Risk: many more CPU features under emulation.
 6. **Smaller kernel options:** `audit=0`, `init_on_alloc=0`. Probably small gains.

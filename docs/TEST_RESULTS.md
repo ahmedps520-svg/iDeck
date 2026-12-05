@@ -701,6 +701,33 @@ From `Logs-build42` (`linux-steam.log`, `ideck.log`): runtime 0.1.14, 6 vCPUs,
     of processes started. The app copies the last 400 lines of Steam's
     journal, so pull the logs soon after a launch.
 
+### CI, 2026-12-04: Chromium switches for Steam's UI, and the start limit (run 47438014152)
+
+Runtime 0.1.15 candidate (commit 10265c4), not published. 4 vCPUs, software-drawn
+Steam UI, engine options on. The numbers are in
+[PERFORMANCE](PERFORMANCE.md#chromium-and-v8-switches-for-steams-ui-none-is-faster-ci-2026-12-04).
+
+- **No switch set was faster than none**: `--js-flags=--jitless`,
+  `--in-process-gpu`, and `--disable-lcd-text --force-prefers-reduced-motion
+  --disable-smooth-scrolling`. Sign-in window after 56.5 to 66.6 s in all runs;
+  the two runs without switches gave 60.9 and 66.6 s.
+- **Without V8's JIT the typed text did not appear** within 9 s of the last key
+  (`screen-typing-jitless-after.png`: the field has the caret and no text).
+- **Typing 150 letters cost 37 to 39 CPU-seconds** beyond idle in the web
+  helper, with every switch set that drew the text.
+- The switches reached Chromium: the browser process's command line ended with
+  them in every run (`browser_switches` in `report.json`).
+- **The fifth Steam start in 15 minutes was refused**, twice: the restart for
+  `--js-flags=--no-maglev --no-turbofan` and the last restart of the run
+  (`ideck-steam.service: Start request repeated too quickly`,
+  `start-limit-hit`). Steam stayed stopped until the boot test gave up after
+  15 minutes. So that switch set was not measured. The same happens on the
+  iPad when Steam's switches in Settings are changed four times within 15
+  minutes of the boot. Fixed in the agent of runtime 0.1.15
+  ([STEAM](STEAM.md#restarts-and-the-start-limit)).
+- Tests at that commit: agent checks and core tests on Linux, Windows and
+  macOS (`ci.yml` run 47438010367).
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
