@@ -219,10 +219,37 @@ Run 47438014152 (4 vCPUs, software-drawn UI, engine options on). `steam-path/tas
 - **Without V8's JIT compilers** the start was not faster, and the typed letters were still not on screen 9 s after the last key. The JIT stays on.
 - **`--in-process-gpu`** saves one process (6 instead of 7) and nothing else.
 - **The drawing switches** changed neither the window time nor the typing cost. The web helper had used 6% less CPU by the time the window stood (75.0 s against 79.8 s): one sample each, not enough to act on.
-- **`--js-flags=--no-maglev --no-turbofan`** did not run: that restart was the fifth in 15 minutes and systemd refused it (see [STEAM](STEAM.md#restarts-and-the-start-limit)).
-- **One typed letter costs about a quarter of a second of CPU** in the web helper (37 to 39 s for 150 letters); `steam` and Xorg add 1 to 3 s in total. That is what "Steam is slow" is made of on an emulated CPU. Which threads do that work is sampled from runtime 0.1.15's boot test on.
+- **`--js-flags=--no-maglev --no-turbofan`** did not run: that restart was the fifth in 15 minutes and systemd refused it (see [STEAM](STEAM.md#restarts-and-the-start-limit)). It ran in the next run, below.
+- **One typed letter costs about a quarter of a second of CPU** in the web helper here (37 to 39 s for 150 letters); `steam` and Xorg add 1 to 3 s in total. That is what "Steam is slow" is made of on an emulated CPU.
 - Idle, the web helper used 9.6 to 13.3 CPU-seconds per minute and `steam` 6.2 to 6.7.
 - Steam's own command line already contains `--enable-smooth-scrolling`, `--disable-gpu-compositing` and `--disable-component-update`.
+
+**Run 47564480517** (commit c31812f, the published runtime 0.1.15). This CI machine was faster (Linux booted in 15.2 s instead of 23.3 s), so compare within one run only.
+
+| Extra switches | Window | Web helper CPU since start (at 63.3 s) | Typing: extra CPU | Typed text on screen |
+|---|---|---|---|---|
+| none | 36.3 s | 33.9 s | 27.0 s | yes |
+| `--js-flags=--no-maglev --no-turbofan` | 36.3 s | 34.2 s | 31.4 s | **the first 5 of 150 letters** |
+| none, again | 36.3 s | 34.4 s | 27.6 s | yes |
+
+- **Without V8's optimising compilers** the start cost the same, and typing fell behind: 9 s after the last key the field showed 5 letters. The renderer's main thread was at 98.5% of a vCPU.
+- **Where a keystroke goes** (the two runs without switches, sampled for 12 s while 10 letters per second arrive, in percent of one vCPU):
+
+| Process | Thread | CPU |
+|---|---|---|
+| renderer | main thread (JavaScript, layout, paint) | 65 to 70% |
+| renderer | Compositor | 16.5 to 17.8% |
+| renderer | pool threads (raster and others) | 23% |
+| renderer | IO thread | 10.5 to 10.9% |
+| browser process | main thread | 20 to 21% |
+| browser process | IO thread | 11.7 to 12.3% |
+| GPU process (the software compositor) | VizCompositorThread | 19.8 to 21.1% |
+| GPU process | IO thread | 5.4 to 5.5% |
+| `steam` | all threads | 6.6 to 10.9% |
+
+  - Together about 1.8 vCPUs for 10 letters per second: 0.18 s of CPU per letter on this machine.
+  - A good third of it is the renderer's main thread, a third is drawing (compositor, raster, display compositor), and a quarter is passing each frame between three processes (the IO threads and the browser's main thread).
+  - There is no single hot spot for a switch to remove. What all of it scales with is the speed of the emulated CPU: the engine options and the TCG cache size, which have not run on the iPad yet.
 
 No switch became a default.
 

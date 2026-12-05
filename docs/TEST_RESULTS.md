@@ -728,6 +728,44 @@ Steam UI, engine options on. The numbers are in
 - Tests at that commit: agent checks and core tests on Linux, Windows and
   macOS (`ci.yml` run 47438010367).
 
+### Linux runtime 0.1.15: published (run 47564480517, 2026-12-05)
+
+Commit c31812f. Release `runtime-0.1.15`; `runtime-latest/manifest.json` names
+0.1.15. The app installs it from Runtime › Check for Runtime Update.
+
+What is new in the image:
+- Steam's Reduce Motion on and its news window off, next to the two library
+  modes ([STEAM](STEAM.md#steams-own-light-settings-runtime-0115)).
+- The game launch trace ([STEAM](STEAM.md#game-launch-trace-runtime-0115)).
+- Restarts the app asks for no longer count against Steam's start limit.
+- The agent's `top` reports CPU time since start and the busiest threads;
+  `steam.configure` takes extra Chromium switches for CI A/B runs (none by
+  default).
+
+Boot test (4 vCPUs, software-drawn Steam UI, engine options on, 1 GiB TCG cache):
+- Linux up in 15.2 s. Steam installed itself and showed its window 380.6 s
+  after the boot.
+- **Five Steam restarts in 12 minutes all came up** (sign-in window after 36.3,
+  36.3, 36.3, 48.3 with Zink, and 36.4 s). In the run before, the fifth start
+  within 15 minutes was refused twice. No `start-limit-hit` in the journals.
+- `launch-trace: watching for game launches` is in Steam's journal at each of
+  the six starts, with no Python error.
+- `--js-flags=--no-maglev --no-turbofan`: same start, typing fell behind
+  ([PERFORMANCE](PERFORMANCE.md#chromium-and-v8-switches-for-steams-ui-none-is-faster-ci-2026-12-04)).
+  Not used.
+- Provisioning ends as "failed" in CI as in every run before (14 of 17
+  self-test checks: CI has no GPU and no sound device).
+- Tests: `ci.yml` run 47564454868 passed (agent and core on Linux, Windows and
+  macOS, Swift checks); `tools/tests` 32 and guest Python 45 on this PC.
+
+Not verified:
+- Whether Steam honours the two new keys: CI has no account. The first start
+  on the iPad logs what Steam had stored (`steam_prefs: light settings written
+  (…)`).
+- The launch trace on a real game launch.
+- Anything on the iPad. Build 46 has not been started there, so the engine
+  options and the cache size are still unmeasured on the device.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
