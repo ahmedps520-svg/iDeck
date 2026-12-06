@@ -174,6 +174,10 @@ class LightAb(unittest.TestCase):
             for word in (switches.split(" ") if switches else []):
                 self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
                 self.assertLessEqual(set(word), allowed, (label, word))
+        # Typing is measured after starts that exist and are not cold.
+        warm = {label for label, _, cold in h.LIGHT_AB if not cold}
+        self.assertLessEqual(h.LIGHT_TYPED, warm)
+        self.assertLessEqual({"base", "base-again"}, h.LIGHT_TYPED)
 
 
 class SteamTrace(unittest.TestCase):
@@ -181,22 +185,43 @@ class SteamTrace(unittest.TestCase):
         # guest/agent/steam_ui.cpp, valid_webhelper_args. No "+": the launcher
         # turns it into a space.
         allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:-")
-        files = set()
+        names, files = [], set()
         for name, categories, seconds, ring, more in h.TRACES:
+            names.append(name)
             switches = h.trace_switches(name, categories, seconds, ring, more)
             self.assertLessEqual(len(switches), 512, name)
-            words = switches.split(" ")
+            words = switches.split(" ") if switches else []
             for word in words:
                 self.assertTrue(word.startswith("--") and len(word) > 2, (name, word))
                 self.assertLessEqual(set(word), allowed, (name, word))
+            self.assertEqual(more in words, bool(more), name)
+            if not categories:
+                # A start that is only timed.
+                self.assertEqual(switches, more, name)
+                continue
             self.assertIn(f"--trace-startup-duration={seconds}", words)
             self.assertEqual("--trace-startup-record-mode=record-continuously" in words, ring)
-            self.assertEqual(more in words, bool(more), name)
             files.add(h.TRACE_FILE.format(name=name))
+        self.assertEqual(len(names), len(set(names)))
         # One file per trace, where the web helper's user may write and
         # where dump_guest_file looks.
-        self.assertEqual(len(files), len(h.TRACES))
+        self.assertEqual(len(files), sum(1 for t in h.TRACES if t[1]))
         self.assertTrue(all(f.startswith("/home/deck/") for f in files))
+
+    def test_the_profiler_is_not_in_a_trace_that_is_timed(self):
+        self.assertNotIn("cpu_profiler", h.TRACE_START)
+        self.assertIn("cpu_profiler", h.TRACE_PROFILED)
+
+    def test_debugfs_listing(self):
+        text = ("/2/040755/0/0/.//\n/2/040755/0/0/..//\n"
+                "/8193/040700/1000/1000/Code Cache//\n"
+                "/8200/100600/1000/1000/3f2a_0/37943400/\n"
+                "/8201/100600/1000/1000/index/24/\n"
+                "debugfs 1.47.0 (5-Feb-2023)\n")
+        self.assertEqual(h.parse_debugfs_ls(text),
+                         [("Code Cache", True, 0), ("3f2a_0", False, 37943400), ("index", False, 24)])
+        self.assertEqual(h.guest_image_paths("/home/deck/x"), ["/home/deck/x", "/deck/x"])
+        self.assertEqual(h.guest_image_paths("/var/lib/x"), ["/var/lib/x"])
 
 
 class BootAb(unittest.TestCase):

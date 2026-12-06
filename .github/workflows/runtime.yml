@@ -51,7 +51,7 @@ on:
         type: boolean
         default: false
       steam_trace:
-        description: Boot test only - restart Steam twice with Chromium's tracing on (its start, then typing) and keep the traces (~15 min)
+        description: Boot test only - restart Steam once per entry of tools/ideck_host.py TRACES with Chromium's own tracing on, keep the traces and list its cache (~20 min)
         type: boolean
         default: false
       steam_boot_ab:

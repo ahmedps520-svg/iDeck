@@ -309,20 +309,42 @@ def parse_jit_info(text: str) -> dict:
 #     virtual disks did not help: 63.9 s with 512 KiB, 65.5 s with 2048,
 #     60.9 s with 8192 (half the requests, up to 816 MiB read). Linux's
 #     default of 128 KiB stays.
-# Now: Chromium's code cache. The trace of run 47692708871 showed the page's
-# main thread preparing JavaScript for 21 of the 47 s of a start: sp.js
-# compiled in full (10.4 s) and a 38 MB cache written for it (3.1 s), and
-# three more scripts loading cached code at about 1 s per MiB. Without the
-# cache V8 compiles a function when it is first called.
-V8_NO_CACHE = "--v8-cache-options=none"
+#   run 47697252810: --v8-cache-options=none, 50.2 and 51.6 s against 54.7
+#     and 51.7 s without it. Steam's build of Chromium does not obey the
+#     switch: with it on the browser's command line the trace still showed
+#     three scripts taking their code from the cache and sp.js compiled in
+#     full ("eager") with a 38 MB cache made for it.
+# Now: the size of Chromium's code cache. Steam's pages run with "compile
+# everything and cache it" (in Chromium 126 only the setting
+# kFullCodeWithoutHeatCheck gives an eager compile). sp.js is 16 MB of
+# JavaScript and its cache 37.9 MB, and at every start it is compiled in full
+# and the cache made again: nothing was ever taken from a cache for it.
+# Chromium's disk cache takes no entry larger than an eighth of its limit,
+# and the limit follows the free space of the disk (200 MB below 20 GB free,
+# 320 MB at most): 25 to 40 MB for one entry.
+#   CACHE_BIG   a limit of 1 GiB, so the entry fits: is it used at the next
+#               start, and is taking 38 MB of compiled code from the cache
+#               faster on an emulated CPU than compiling 16 MB?
+#   CACHE_NONE  a limit of one byte, so nothing is kept: every script is
+#               compiled in full at every start.
+# The order matters, each start leaves the cache to the next one.
+CACHE_BIG = "--disk-cache-size=1073741824"
+CACHE_NONE = "--disk-cache-size=1"
 LIGHT_AB = [
     ("base", "", False),
-    ("v8-no-cache", V8_NO_CACHE, False),
-    ("v8-no-cache-again", V8_NO_CACHE, False),
-    ("cold-v8-no-cache", V8_NO_CACHE, True),
+    ("big", CACHE_BIG, False),          # compiles sp.js and keeps its cache
+    ("big-again", CACHE_BIG, False),    # should take it from the cache
+    ("big-third", CACHE_BIG, False),
+    ("cold-big", CACHE_BIG, True),
+    ("none", CACHE_NONE, False),        # empties the cache
+    ("none-again", CACHE_NONE, False),  # nothing cached
+    ("rewarm", "", False),              # fills the default cache again
     ("cold", "", True),
     ("base-again", "", False),
 ]
+# The typing test runs after these only: the cache does not take part in it,
+# it shows that the page still works.
+LIGHT_TYPED = {"base", "big-again", "base-again"}
 
 # Kernel boot parameters that take work out of system calls, page faults and
 # page-table walks. Debian's kernel has all of this hardening on, and under
@@ -348,30 +370,99 @@ LIGHT_AB = [
 # "toplevel" is one event per task on every thread of every process,
 # "devtools.timeline" what the Performance panel of the developer tools
 # shows, and the v8.cpu_profiler samples name the JavaScript functions.
+#
+# The CPU profiler changes what it measures. With it V8 reports every
+# function it compiles or takes from a cache to the profiler and works out
+# its source positions, so script compilation takes several times as long:
+# a profiled start took 119 and 125 s where the same machine needed 52 to
+# 55 s (run 47697252810). Times of v8.compile from a profiled trace are not
+# times of a normal start. TRACE_START leaves the profiler out; TRACE_PROFILED
+# is for finding out which JavaScript functions run.
 TRACE_FILE = "/home/deck/ideck-trace-{name}.json"
-TRACE_START = "toplevel,devtools.timeline,loading,disabled-by-default-v8.cpu_profiler"
+TRACE_START = "toplevel,devtools.timeline,loading"
+TRACE_PROFILED = "toplevel,devtools.timeline,loading,disabled-by-default-v8.cpu_profiler"
 TRACE_TYPING = "toplevel,devtools.timeline,v8,input,latency,disabled-by-default-v8.cpu_profiler"
 # Name, categories, seconds, ring, and more switches for the web helper.
-# ring: the typing test is traced. It begins about 130 s after the window is
-# up (CPU samples and an idle period come first), so only the newest events
-# are kept. Two starts in a row show what repeats at every start.
+# No categories: a start that is only timed, to leave the cache in the state
+# the next trace is about. ring: the typing test is traced. It begins about
+# 130 s after the window is up (CPU samples and an idle period come first),
+# so only the newest events are kept.
 TRACES = [
-    ("start", TRACE_START, 110, False, ""),
-    ("start-again", TRACE_START, 110, False, ""),
-    ("start-v8-no-cache", TRACE_START, 110, False, V8_NO_CACHE),
+    ("start", TRACE_START, 100, False, ""),
+    ("none-emptied", "", 0, False, CACHE_NONE),
+    ("start-none", TRACE_START, 100, False, CACHE_NONE),
+    ("big-filled", "", 0, False, CACHE_BIG),
+    ("start-big", TRACE_START, 100, False, CACHE_BIG),
     # ("typing", TRACE_TYPING, 330, True, "") was read in run 47692708871:
     # Steam's sign-in page builds its QR code again for every typed letter.
 ]
+# What Chromium keeps for Steam's pages, listed after the shutdown: the code
+# cache is in there, one file per entry.
+CACHE_DIR = "/home/deck/.local/share/Steam/config/htmlcache"
 
 
 def trace_switches(name: str, categories: str, seconds: int, ring: bool, more: str = "") -> str:
     """Switches that make steamwebhelper trace itself from its start for
-    `seconds` and write the result as JSON."""
+    `seconds` and write the result as JSON; without categories, `more` alone."""
+    if not categories:
+        return more
     words = [f"--trace-startup={categories}", f"--trace-startup-file={TRACE_FILE.format(name=name)}",
              f"--trace-startup-duration={seconds}", "--trace-startup-format=json"]
     if ring:
         words.append("--trace-startup-record-mode=record-continuously")
     return " ".join(words + ([more] if more else []))
+
+
+def guest_image_paths(guest_path: str) -> list:
+    """/home is its own disk in the guest: the same path with and without
+    that prefix, for looking into either disk image."""
+    return [guest_path] + ([guest_path[len("/home"):]] if guest_path.startswith("/home/") else [])
+
+
+def parse_debugfs_ls(text: str) -> list:
+    """(name, is_dir, bytes) for each entry of `debugfs -R "ls -p DIR"`,
+    whose lines are /inode/mode/uid/gid/name/size/ (no size for a
+    directory)."""
+    out = []
+    for ln in text.splitlines():
+        f = ln.split("/")
+        if len(f) < 7 or f[0] or not f[1].isdigit() or f[5] in (".", ".."):
+            continue
+        try:
+            mode = int(f[2], 8)
+        except ValueError:
+            continue
+        out.append((f[5], mode & 0o170000 == 0o040000, int(f[6]) if f[6].isdigit() else 0))
+    return out
+
+
+def list_guest_tree(images: list, guest_dir: str, depth: int = 4) -> list:
+    """Files below a directory of an ext4 disk image that is not in use, as
+    (path below the directory, bytes), largest first."""
+    debugfs = shutil.which("debugfs") or "/usr/sbin/debugfs"
+
+    def ls(image, path: str) -> list:
+        try:
+            out = subprocess.run([debugfs, "-R", f'ls -p "{path}"', str(image)], capture_output=True, text=True,
+                                 timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return parse_debugfs_ls(out.stdout)
+
+    for image in images:
+        for root in guest_image_paths(guest_dir):
+            files, todo = [], [("", 0)]
+            while todo:
+                rel, level = todo.pop()
+                for name, is_dir, size in ls(image, f"{root}/{rel}".rstrip("/")):
+                    child = f"{rel}/{name}".lstrip("/")
+                    if is_dir and level < depth:
+                        todo.append((child, level + 1))
+                    elif not is_dir:
+                        files.append((child, size))
+            if files:
+                return sorted(files, key=lambda f: (-f[1], f[0]))
+    return []
 
 
 def dump_guest_file(images: list, guest_path: str, out: Path) -> str:
@@ -380,9 +471,8 @@ def dump_guest_file(images: list, guest_path: str, out: Path) -> str:
     looked for with and without that prefix. Returns the image it was in,
     or "" if it is in none."""
     debugfs = shutil.which("debugfs") or "/usr/sbin/debugfs"
-    paths = [guest_path] + ([guest_path[len("/home"):]] if guest_path.startswith("/home/") else [])
     for image in images:
-        for path in paths:
+        for path in guest_image_paths(guest_path):
             out.unlink(missing_ok=True)
             try:
                 subprocess.run([debugfs, "-R", f"dump {path} {out}", str(image)], capture_output=True, timeout=900)
@@ -1053,7 +1143,7 @@ def main() -> int:
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
-                if res.get("window_s") is not None and not cold:
+                if res.get("window_s") is not None and label in LIGHT_TYPED:
                     res["typing"] = typing_cost(label)
                 ab[label] = res
             report["light_ab"] = ab
@@ -1078,11 +1168,13 @@ def main() -> int:
                     res["typing"] = typing_cost(f"trace-{name}")
                     # Seconds after Steam's start at which the last key went in.
                     res["typed_by_s"] = round(time.time() - res["started_at"], 1)
+                report["trace"][name] = res
+                if not categories:
+                    continue
                 # Chromium ends the trace `seconds` after its start and then
                 # collects it from every process; Steam must run until the
                 # file is written.
                 agent.wait_event("__none__", max(1, res.get("started_at", time.time()) + seconds + 90 - time.time()))
-                report["trace"][name] = res
                 traced.append(name)
             log("steam-trace", {k: {f: v.get(f) for f in ("window_s", "typed_by_s", "error")}
                                 for k, v in report["trace"].items()})
@@ -1150,6 +1242,15 @@ def main() -> int:
                     shutil.move(str(packed), str(a.report / packed.name))
                     info["gz_bytes"] = (a.report / packed.name).stat().st_size
             log(f"trace-{name}", info, ok=bool(found))
+        if a.steam_trace:
+            # What the last start left in Chromium's caches: an entry of the
+            # code cache is one file.
+            files = list_guest_tree([data, system], CACHE_DIR)
+            (a.report / "steam-htmlcache-files.txt").write_text(
+                "".join(f"{size:>12}  {path}\n" for path, size in files))
+            report["htmlcache"] = {"files": len(files), "bytes": sum(s for _, s in files),
+                                   "largest": [{"path": p, "bytes": s} for p, s in files[:12]]}
+            log("steam-htmlcache", report["htmlcache"], ok=bool(files))
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the
