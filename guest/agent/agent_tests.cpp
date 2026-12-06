@@ -102,6 +102,13 @@ TEST("agent: Steam UI helpers") {
     CHECK(!is_game_launch_cmdline("reaper\0SteamLaunch\0AppId=\0"s));             // no app id
     CHECK(!is_game_launch_cmdline("steamwebhelper\0--type=renderer\0"s));
 
+    // "Steam is running" for the app: argv[0] alone decides.
+    CHECK(is_steam_cmdline("/home/deck/.local/share/Steam/steamrtarm64/steam\0-srt-logger-opened\0"s));
+    CHECK(is_steam_cmdline("/home/deck/.local/share/Steam/steamrtarm64/steamwebhelper\0--type=renderer\0"s));
+    CHECK(!is_steam_cmdline("/usr/bin/python3\0/usr/lib/ideck/steam-path\0"s));
+    CHECK(!is_steam_cmdline("/usr/lib/systemd/systemd\0--user\0"s));
+    CHECK(!is_steam_cmdline(""s));
+
     CHECK_EQ(webhelper_nice_for("visible", false), 0);
     CHECK_EQ(webhelper_nice_for("visible", true), 19);
     CHECK_EQ(webhelper_nice_for("away", false), 19);

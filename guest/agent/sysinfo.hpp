@@ -58,6 +58,8 @@ std::string trimmed(std::string s);
 std::vector<std::string> kernel_boot_notes(const std::string& log);
 
 ideck::Json static_info();
+// CPU, memory, load and disks. Cheap enough for every 2 s: a few small files
+// and two statfs calls, no walk through /proc.
 ideck::Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& now);
 
 struct ProcStat {

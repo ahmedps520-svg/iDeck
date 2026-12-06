@@ -20,8 +20,15 @@
 // 7-15% of a vCPU in CI. This runs in the agent: /proc is read directly,
 // nice is set with setpriority(), and xdotool only runs on state changes
 // (and every 6 s while away, to catch new windows).
+//
+// The walk through /proc every 3 s is the agent's only one: the "Steam is
+// running" flag of the agent's metrics comes from it too (steam_running()).
+// Until runtime 0.1.15 the metrics walked /proc themselves every 2 s, and
+// the nice of every web helper thread was read back from /proc before it
+// was set; together the agent used about 2% of a vCPU doing nothing.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -37,6 +44,10 @@ std::vector<std::string> parse_window_ids(const std::string& output);
 // True for a NUL-separated /proc/<pid>/cmdline of Steam's game launcher
 // ("reaper SteamLaunch AppId=<n> -- ...").
 bool is_game_launch_cmdline(const std::string& cmdline);
+// True when argv[0] of a NUL-separated /proc/<pid>/cmdline is a path with a
+// "steam..." name in it: Steam's launcher scripts, the client and its
+// helpers. One of them alive is what the app shows as "Steam: running".
+bool is_steam_cmdline(const std::string& cmdline);
 // Nice value for steamwebhelper in a state.
 int webhelper_nice_for(const std::string& state, bool game_running);
 // The argv for one xdotool run that applies `command` to every id
@@ -70,6 +81,8 @@ public:
     // Returns the status (same fields as runtime 0.1.9's steam-ui.json).
     ideck::Json request(const std::string& state, int wait_ms);
     ideck::Json status();
+    // A process of Steam's was there at the last look (at most 3 s ago).
+    bool steam_running() const { return steam_seen_.load(); }
 
 private:
     void loop();
@@ -90,7 +103,8 @@ private:
     bool game_ = false;
     int nice_ = 0;
     int webhelpers_ = 0;
-    bool steam_running_ = false;
+    bool client_running_ = false;  // the client itself (comm "steam")
+    std::atomic<bool> steam_seen_{false};
 };
 
 }  // namespace agent

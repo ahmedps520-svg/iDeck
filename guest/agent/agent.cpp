@@ -504,6 +504,16 @@ struct Agent {
         return j;
     }
 
+    // CPU, memory and disks now, and whether Steam runs. The Steam watcher
+    // already walks /proc every 3 s; its answer is used, not a second walk.
+    Json status_now() {
+        std::vector<agent::CpuTimes> cur;
+        Json st = agent::dynamic_status(cpu_prev, cur);
+        cpu_prev = cur;
+        st.set("steam_running", g_steam_ui.steam_running());
+        return st;
+    }
+
     // Fast operations answered inline; returns false if `op` is slow.
     bool execute_fast(const ideck::ControlMessage& m) {
         const Json& a = m.args;
@@ -514,10 +524,7 @@ struct Agent {
         } else if (m.op == "hello" || m.op == "info") {
             send(ideck::make_response(m.id, hello()));
         } else if (m.op == "status") {
-            std::vector<agent::CpuTimes> now;
-            Json st = agent::dynamic_status(cpu_prev, now);
-            cpu_prev = now;
-            send(ideck::make_response(m.id, st));
+            send(ideck::make_response(m.id, status_now()));
         } else if (m.op == "input.devices") {
             // Names of input devices the kernel knows (verifies virtual pads).
             Json names = Json::array();
@@ -584,10 +591,7 @@ struct Agent {
         }
         if (now >= next_metrics) {
             next_metrics = now + 2000;
-            std::vector<agent::CpuTimes> cur;
-            Json st = agent::dynamic_status(cpu_prev, cur);
-            cpu_prev = cur;
-            send(ideck::make_event("metrics", st), true);
+            send(ideck::make_event("metrics", status_now()), true);
         }
         if (now >= next_provision_check) {
             next_provision_check = now + 1000;

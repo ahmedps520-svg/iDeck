@@ -269,7 +269,6 @@ Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& no
         disks.set("library", std::move(h));
     }
     j.set("disks", std::move(disks));
-    j.set("steam_running", !find_processes("steamrtarm64/steam").empty() || !find_processes("/steam").empty());
     return j;
 }
 

@@ -47,6 +47,10 @@ bool is_game_launch_cmdline(const std::string& cmdline) {
     return launch && appid;
 }
 
+bool is_steam_cmdline(const std::string& cmdline) {
+    return cmdline.substr(0, cmdline.find('\0')).find("/steam") != std::string::npos;
+}
+
 int webhelper_nice_for(const std::string& state, bool game_running) {
     return state == "visible" && !game_running ? 0 : 19;
 }
@@ -189,9 +193,13 @@ std::vector<std::string> visible_windows() {
 struct ProcScan {
     std::vector<int> webhelpers;
     bool game = false;
-    bool steam = false;
+    bool client = false;  // the Steam client itself
+    bool steam = false;   // anything of Steam's (is_steam_cmdline)
 };
 
+// One walk through /proc for everything the agent wants to know about
+// processes while idle. A kernel thread has no command line and is skipped
+// after that one read; they are more than half of the entries.
 ProcScan scan_processes() {
     ProcScan s;
     DIR* d = opendir("/proc");
@@ -201,16 +209,21 @@ ProcScan scan_processes() {
         long pid = std::strtol(e->d_name, &end, 10);
         if (!end || *end || pid <= 0) continue;
         const std::string dir = "/proc/" + std::string(e->d_name);
+        const std::string cmdline = read_text(dir + "/cmdline", 4096);
+        if (cmdline.empty()) continue;
         std::string comm = trimmed(read_text(dir + "/comm", 64));
         if (comm == "steamwebhelper") s.webhelpers.push_back(static_cast<int>(pid));
-        if (comm == "steam") s.steam = true;
-        if (!s.game && is_game_launch_cmdline(read_text(dir + "/cmdline", 4096))) s.game = true;
+        if (comm == "steam") s.client = true;
+        if (!s.steam && is_steam_cmdline(cmdline)) s.steam = true;
+        if (!s.game && is_game_launch_cmdline(cmdline)) s.game = true;
     }
     closedir(d);
     return s;
 }
 
-// Nice is per thread on Linux: every task of every web helper.
+// Nice is per thread on Linux: every task of every web helper. It is set
+// without reading it first: one system call per thread, where reading
+// /proc/<pid>/task/<tid>/stat took an open, two reads and a close.
 void set_nice(const std::vector<int>& pids, int nice) {
     for (int pid : pids) {
         const std::string task_dir = "/proc/" + std::to_string(pid) + "/task";
@@ -220,9 +233,7 @@ void set_nice(const std::vector<int>& pids, int nice) {
             char* end = nullptr;
             long tid = std::strtol(e->d_name, &end, 10);
             if (!end || *end || tid <= 0) continue;
-            ProcStat st;
-            if (!parse_proc_stat(read_text(task_dir + "/" + e->d_name + "/stat", 4096), st)) continue;
-            if (st.nice != nice) setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice);
+            setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice);
         }
         closedir(d);
     }
@@ -249,7 +260,7 @@ void SteamUi::restore() {
         if (run({"env", "DISPLAY=:0", "xdotool", "windowactivate", id}, 5000).exit_code == 0) restored = true;
     }
     minimized_.clear();
-    if (!restored && steam_running_ && visible_windows().empty()) {
+    if (!restored && client_running_ && visible_windows().empty()) {
         spawn_detached({"/usr/lib/ideck/ideck-steam-url", "steam://open/main"});
     }
 }
@@ -265,7 +276,8 @@ void SteamUi::transition(const std::string& state) {
 void SteamUi::periodic(const std::string& state, bool check_windows) {
     ProcScan s = scan_processes();
     game_ = s.game;
-    steam_running_ = s.steam;
+    client_running_ = s.client;
+    steam_seen_ = s.steam;
     webhelpers_ = static_cast<int>(s.webhelpers.size());
     nice_ = webhelper_nice_for(state, game_);
     set_nice(s.webhelpers, nice_);
@@ -317,7 +329,7 @@ void SteamUi::loop() {
     (void)game_;
     (void)nice_;
     (void)webhelpers_;
-    (void)steam_running_;
+    (void)client_running_;
 }
 void SteamUi::transition(const std::string&) {}
 void SteamUi::periodic(const std::string&, bool) {}
