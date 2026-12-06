@@ -50,6 +50,10 @@ on:
         description: Boot test only - restart Steam warm and cold (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~15 min)
         type: boolean
         default: false
+      steam_trace:
+        description: Boot test only - restart Steam twice with Chromium's tracing on (its start, then typing) and keep the traces (~15 min)
+        type: boolean
+        default: false
       steam_boot_ab:
         description: Boot test only - boot the same disks once per entry of tools/ideck_host.py BOOT_AB (an engine option on and off) and time Steam's window and typing (~25 min)
         type: boolean
@@ -195,6 +199,9 @@ jobs:
             else
               echo "::warning::perf is not available on this runner; no host profile"
             fi
+          fi
+          if [ "${{ inputs.steam_trace }}" = "true" ]; then
+            EXTRA="$EXTRA --steam-trace"
           fi
           if [ "${{ inputs.steam_boot_ab }}" = "true" ]; then
             EXTRA="$EXTRA --steam-boot-ab"

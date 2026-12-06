@@ -332,6 +332,50 @@ LIGHT_AB = [
 #   cgroup_disable=memory        a page fault 7.5-8.1 us, was 8.4-8.5
 # Steam's own start did not change with them (32-36 s either way) and the
 # CPU for the typing test was within its noise.
+# --steam-trace: Chromium's own trace of Steam's web helper, to see what its
+# threads do during a start and for each typed letter (which tasks, which
+# JavaScript functions, layout, paint). Chromium writes the file itself;
+# after the shutdown it is read out of the disk image with debugfs.
+# "toplevel" is one event per task on every thread of every process,
+# "devtools.timeline" what the Performance panel of the developer tools
+# shows, and the v8.cpu_profiler samples name the JavaScript functions.
+TRACE_FILE = "/home/deck/ideck-trace-{name}.json"
+TRACE_START = ("start", "toplevel,devtools.timeline,loading,disabled-by-default-v8.cpu_profiler", 150, False)
+# The typing test begins about 130 s after the window is up (CPU samples and
+# an idle period come first), so this one keeps the newest events in a ring.
+TRACE_TYPING = ("typing", "toplevel,devtools.timeline,v8,input,latency,disabled-by-default-v8.cpu_profiler", 330, True)
+
+
+def trace_switches(name: str, categories: str, seconds: int, ring: bool) -> str:
+    """Switches that make steamwebhelper trace itself from its start for
+    `seconds` and write the result as JSON."""
+    words = [f"--trace-startup={categories}", f"--trace-startup-file={TRACE_FILE.format(name=name)}",
+             f"--trace-startup-duration={seconds}", "--trace-startup-format=json"]
+    if ring:
+        words.append("--trace-startup-record-mode=record-continuously")
+    return " ".join(words)
+
+
+def dump_guest_file(images: list, guest_path: str, out: Path) -> str:
+    """Copies one file out of an ext4 disk image that is not in use, without
+    mounting it. /home is its own disk in the guest, so the same file is
+    looked for with and without that prefix. Returns the image it was in,
+    or "" if it is in none."""
+    debugfs = shutil.which("debugfs") or "/usr/sbin/debugfs"
+    paths = [guest_path] + ([guest_path[len("/home"):]] if guest_path.startswith("/home/") else [])
+    for image in images:
+        for path in paths:
+            out.unlink(missing_ok=True)
+            try:
+                subprocess.run([debugfs, "-R", f"dump {path} {out}", str(image)], capture_output=True, timeout=900)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if out.exists() and out.stat().st_size > 0:
+                return f"{Path(image).name}:{path}"
+    out.unlink(missing_ok=True)
+    return ""
+
+
 # Not adopted, nothing got cheaper in that run: apparmor=0 (the kernel then
 # starts SELinux in AppArmor's place), audit=0, init_on_alloc=0,
 # hardened_usercopy=off.
@@ -464,6 +508,9 @@ def main() -> int:
                     help="restart Steam with and without Steam's CPU pinning of steamwebhelper and time its window")
     ap.add_argument("--steam-light-ab", action="store_true",
                     help="restart Steam with each set of extra Chromium switches in LIGHT_AB and time its window")
+    ap.add_argument("--steam-trace", action="store_true",
+                    help="restart Steam twice with Chromium's tracing on (its start, then the typing test) and "
+                         "keep the traces as trace-*.json.gz")
     ap.add_argument("--steam-zink-check", action="store_true",
                     help="restart Steam with its UI on the GPU through Zink and check that the window draws")
     ap.add_argument("--steam-boot-ab", action="store_true",
@@ -827,6 +874,7 @@ def main() -> int:
                 perf_job = perf_start(f"start-{label}", 40) if profile else None
                 t_start = time.time()
                 agent.request("steam.start", timeout=120)
+                res["started_at"] = t_start
                 first_at, window_at = wait_for_window(label, t_start, 900) if blank else (None, None)
                 # What QEMU's jump caches did during the start.
                 res["jit"] = jit_delta(jit_before, jit_counters())
@@ -1002,6 +1050,23 @@ def main() -> int:
                 if report["perf_start"].get("window_s") is not None:
                     report["perf_typing"] = typing_cost("perf", profile=True)
                     log("perf-typing", report["perf_typing"])
+        traced: list = []
+        if a.steam_trace and window_seen_at is not None:
+            report["trace"] = {}
+            for name, categories, seconds, ring in (TRACE_START, TRACE_TYPING):
+                res = restart_timing(f"trace-{name}", {"webhelper_args": trace_switches(name, categories, seconds, ring)})
+                if ring and res.get("window_s") is not None:
+                    res["typing"] = typing_cost(f"trace-{name}")
+                    # Seconds after Steam's start at which the last key went in.
+                    res["typed_by_s"] = round(time.time() - res["started_at"], 1)
+                # Chromium ends the trace `seconds` after its start and then
+                # collects it from every process; Steam must run until the
+                # file is written.
+                agent.wait_event("__none__", max(1, res.get("started_at", time.time()) + seconds + 90 - time.time()))
+                report["trace"][name] = res
+                traced.append(name)
+            log("steam-trace", {k: {f: v.get(f) for f in ("window_s", "typed_by_s", "error")}
+                                for k, v in report["trace"].items()})
         if a.steam_zink_check and window_seen_at is not None:
             # GPU-drawn Steam UI through Zink. CI's Vulkan is lavapipe (CPU),
             # so this checks that the window draws, not how fast.
@@ -1054,6 +1119,18 @@ def main() -> int:
         qemu.wait(timeout=180)
         log("shutdown", {"qemu_exit": qemu.returncode})
         rc = 0
+        for name in traced:
+            # The disks are closed now: read Chromium's trace out of them.
+            raw = run / f"trace-{name}.json"
+            found = dump_guest_file([data, system], TRACE_FILE.format(name=name), raw)
+            info = {"from": found, "bytes": raw.stat().st_size if found else 0}
+            if found:
+                subprocess.run(["gzip", "-6", "-f", str(raw)], check=False)
+                packed = Path(str(raw) + ".gz")
+                if packed.exists():
+                    shutil.move(str(packed), str(a.report / packed.name))
+                    info["gz_bytes"] = (a.report / packed.name).stat().st_size
+            log(f"trace-{name}", info, ok=bool(found))
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the

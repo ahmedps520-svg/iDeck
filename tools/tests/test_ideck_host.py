@@ -176,6 +176,28 @@ class LightAb(unittest.TestCase):
                 self.assertLessEqual(set(word), allowed, (label, word))
 
 
+class SteamTrace(unittest.TestCase):
+    def test_trace_switches_are_what_the_agent_accepts(self):
+        # guest/agent/steam_ui.cpp, valid_webhelper_args. No "+": the launcher
+        # turns it into a space.
+        allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:-")
+        files = set()
+        for name, categories, seconds, ring in (h.TRACE_START, h.TRACE_TYPING):
+            switches = h.trace_switches(name, categories, seconds, ring)
+            self.assertLessEqual(len(switches), 512, name)
+            words = switches.split(" ")
+            for word in words:
+                self.assertTrue(word.startswith("--") and len(word) > 2, (name, word))
+                self.assertLessEqual(set(word), allowed, (name, word))
+            self.assertIn(f"--trace-startup-duration={seconds}", words)
+            self.assertEqual("--trace-startup-record-mode=record-continuously" in words, ring)
+            files.add(h.TRACE_FILE.format(name=name))
+        # One file per trace, where the web helper's user may write and
+        # where dump_guest_file looks.
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(f.startswith("/home/deck/") for f in files))
+
+
 class BootAb(unittest.TestCase):
     def test_boot_sets(self):
         labels = [label for label, _, _ in h.BOOT_AB]
