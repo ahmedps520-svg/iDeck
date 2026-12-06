@@ -5,7 +5,7 @@
  * or interpreter) and natively on hosts for a baseline. Every result is a
  * measurement taken on the machine the binary runs on; nothing is modelled.
  *
- *   ideck-bench [--json] [--quick] [--threads N]
+ *   ideck-bench [--json] [--quick] [--threads N] [--only kernel]
  *
  * Benchmarks
  *   int_single     integer mix (xorshift + multiply + branches), Mops/s
@@ -15,6 +15,11 @@
  *   mem_read       streaming 64-bit reads, MB/s
  *   mem_latency    dependent loads through a random cycle, ns/load
  *   syscall        getppid() round trip, ns/call
+ *   pipe_rw        write + read of 4 KiB through a pipe, ns/round
+ *   page_fault     first touch of fresh anonymous memory, ns/page
+ *   ctx_switch     pipe ping-pong between two processes on one CPU, ns/switch
+ *   wake_other_cpu the same between two CPUs (each wake crosses CPUs)
+ *   user_va_bits   48 or 52: the address size the kernel runs with
  *   ipc            independent adds per second (instruction throughput)
  *   jit_translate  cold vs warm execution of freshly written code, us/block
  */
@@ -443,6 +448,107 @@ static void bench_syscall(uint64_t calls) {
 #endif
 }
 
+/* ---- kernel paths ---------------------------------------------------------
+ * What Linux itself does for a program, which under emulation is emulated
+ * code too. Kernel boot parameters (audit, stack-offset randomisation,
+ * zeroing of allocations, usercopy checks, security modules, memory cgroup)
+ * change these numbers and nothing in the benchmarks above.
+ */
+
+/* One process writes a block into a pipe and reads it back: two system calls
+   that each copy the block between user and kernel memory and pass the
+   kernel's file-permission checks, with no switch to another process. */
+static void bench_pipe_rw(uint64_t rounds) {
+    result* r = add_result("pipe_rw", "ns/round");
+#if defined(__linux__)
+    enum { BLOCK = 4096 };
+    static char block[BLOCK];
+    int p[2];
+    if (pipe(p)) {
+        snprintf(r->note, sizeof(r->note), "pipe failed");
+        return;
+    }
+    memset(block, 0x5a, sizeof(block));
+    double t0 = now_s();
+    uint64_t done = 0;
+    for (; done < rounds; ++done) {
+        if (write(p[1], block, BLOCK) != BLOCK || read(p[0], block, BLOCK) != BLOCK) break;
+    }
+    double dt = now_s() - t0;
+    close(p[0]);
+    close(p[1]);
+    g_sink = (uint64_t)block[0];
+    if (done == 0) {
+        snprintf(r->note, sizeof(r->note), "no round completed");
+        return;
+    }
+    r->seconds = dt;
+    r->value = dt / (double)done * 1e9;
+    snprintf(r->note, sizeof(r->note), "write + read of %d bytes through a pipe", BLOCK);
+    r->ok = 1;
+#else
+    (void)rounds;
+    snprintf(r->note, sizeof(r->note), "not measured on this OS");
+#endif
+}
+
+/* Fresh anonymous memory touched one page at a time: each touch is a page
+   fault in which the kernel allocates, clears, accounts and maps a page.
+   The mmap and munmap of the whole range are part of the time. */
+static void bench_page_fault(size_t bytes, int reps) {
+    result* r = add_result("page_fault", "ns/page");
+#if defined(__linux__)
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    uint64_t pages = 0;
+    unsigned char sum = 0;
+    double t0 = now_s();
+    for (int i = 0; i < reps; ++i) {
+        void* m = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) break;
+        volatile unsigned char* b = (volatile unsigned char*)m;
+        for (size_t off = 0; off < bytes; off += page, ++pages) b[off] = 1;
+        sum += b[bytes - page];
+        munmap(m, bytes);
+    }
+    double dt = now_s() - t0;
+    g_sink = sum;
+    if (pages == 0) {
+        snprintf(r->note, sizeof(r->note), "mmap failed");
+        return;
+    }
+    r->seconds = dt;
+    r->value = dt / (double)pages * 1e9;
+    snprintf(r->note, sizeof(r->note), "first touch of %zu MiB x%d, mmap and munmap included", bytes >> 20, reps);
+    r->ok = 1;
+#else
+    (void)bytes;
+    (void)reps;
+    snprintf(r->note, sizeof(r->note), "not measured on this OS");
+#endif
+}
+
+/* The address size the kernel runs with. An arm64 kernel built for 52-bit
+   addresses uses them when the CPU has them (QEMU's "max" model does), and
+   every page-table walk then has five levels instead of four. Such a kernel
+   gives a program an address above 2^48 only when the program asks for one,
+   which is what this does. */
+static void probe_va_bits(void) {
+    result* r = add_result("user_va_bits", "bits");
+#if defined(__linux__) && defined(__aarch64__)
+    void* m = mmap((void*)(1ull << 51), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        snprintf(r->note, sizeof(r->note), "mmap failed");
+        return;
+    }
+    r->value = ((uintptr_t)m >> 48) ? 52.0 : 48.0;
+    snprintf(r->note, sizeof(r->note), "mmap with a hint at 2^51 returned %p", m);
+    munmap(m, 4096);
+    r->ok = 1;
+#else
+    snprintf(r->note, sizeof(r->note), "arm64 Linux only");
+#endif
+}
+
 /* ---- context switches ---------------------------------------------------- */
 
 /* Two processes on one CPU pass a byte back and forth through pipes, so
@@ -450,9 +556,13 @@ static void bench_syscall(uint64_t calls) {
    each side also touches that many pages of its own memory after it wakes:
    what a switch costs a program that then goes on to use its memory. Under
    QEMU's TCG a switch between address spaces empties the soft TLB. */
-static void bench_ctx_switch(const char* name, uint64_t rounds, int pages) {
+static void bench_ctx_switch(const char* name, uint64_t rounds, int pages, int child_cpu) {
     result* r = add_result(name, "ns/switch");
 #if defined(__linux__)
+    if (child_cpu > 0 && cpu_count() <= child_cpu) {
+        snprintf(r->note, sizeof(r->note), "needs %d CPUs", child_cpu + 1);
+        return;
+    }
     int ab[2], ba[2];
     if (pipe(ab) || pipe(ba)) {
         snprintf(r->note, sizeof(r->note), "pipe failed");
@@ -478,6 +588,14 @@ static void bench_ctx_switch(const char* name, uint64_t rounds, int pages) {
         /* Without the parent's ends: its close() must end our read(). */
         close(ab[1]);
         close(ba[0]);
+        if (child_cpu > 0) {
+            /* The parent stays on CPU 0: every wake then goes to a CPU that
+               went idle while its process was blocked. */
+            cpu_set_t other;
+            CPU_ZERO(&other);
+            CPU_SET(child_cpu, &other);
+            sched_setaffinity(0, sizeof(other), &other);
+        }
         for (;;) {
             if (read(ab[0], &byte, 1) != 1) _exit(0);
             for (int i = 0; i < pages; ++i) byte += mem[(size_t)i * page];
@@ -505,11 +623,16 @@ static void bench_ctx_switch(const char* name, uint64_t rounds, int pages) {
     }
     r->seconds = dt;
     r->value = dt / (double)(2 * done) * 1e9;
-    snprintf(r->note, sizeof(r->note), "pipe ping-pong on one CPU, %d pages touched per wake", pages);
+    if (child_cpu > 0) {
+        snprintf(r->note, sizeof(r->note), "pipe ping-pong between CPU 0 and CPU %d", child_cpu);
+    } else {
+        snprintf(r->note, sizeof(r->note), "pipe ping-pong on one CPU, %d pages touched per wake", pages);
+    }
     r->ok = 1;
 #else
     (void)rounds;
     (void)pages;
+    (void)child_cpu;
     snprintf(r->note, sizeof(r->note), "not measured on this OS");
 #endif
 }
@@ -676,13 +799,18 @@ static void bench_memcpy_glibc(size_t bytes, int reps) {
 }
 
 int main(int argc, char** argv) {
-    int json = 0, quick = 0, threads = cpu_count();
+    int json = 0, quick = 0, kernel_only = 0, threads = cpu_count();
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--json")) json = 1;
         else if (!strcmp(argv[i], "--quick")) quick = 1;
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
-        else {
-            fprintf(stderr, "usage: ideck-bench [--json] [--quick] [--threads N]\n");
+        else if (!strcmp(argv[i], "--only") && i + 1 < argc && !strcmp(argv[i + 1], "kernel")) {
+            /* Only what goes through the kernel (and memory latency, which
+               follows the page-table depth): for kernel parameter A/B boots. */
+            kernel_only = 1;
+            ++i;
+        } else {
+            fprintf(stderr, "usage: ideck-bench [--json] [--quick] [--threads N] [--only kernel]\n");
             return 2;
         }
     }
@@ -696,28 +824,36 @@ int main(int argc, char** argv) {
     size_t mem = (size_t)(quick ? 16 : 64) << 20;
     int mem_reps = quick ? 2 : 8;
 
-    bench_int_single(int_iters);
-    double single = g_results[g_nresults - 1].value;
-    bench_fp_single(fp_n);
-    bench_fp_scalar(quick ? 20000 : 400000);
-    bench_fp_vector(quick ? 2000 : 40000);
-    bench_fp_convert(quick ? 128 : 512, 200);
-    bench_int_multi(int_iters, threads, single);
-    bench_memory(mem, mem_reps);
-    bench_memcpy_glibc(mem, mem_reps);
+    if (!kernel_only) {
+        bench_int_single(int_iters);
+        double single = g_results[g_nresults - 1].value;
+        bench_fp_single(fp_n);
+        bench_fp_scalar(quick ? 20000 : 400000);
+        bench_fp_vector(quick ? 2000 : 40000);
+        bench_fp_convert(quick ? 128 : 512, 200);
+        bench_int_multi(int_iters, threads, single);
+        bench_memory(mem, mem_reps);
+        bench_memcpy_glibc(mem, mem_reps);
+    }
     bench_latency(mem, quick ? 2000000ull : 20000000ull);
     bench_syscall(quick ? 100000ull : 2000000ull);
-    bench_ctx_switch("ctx_switch", quick ? 5000ull : 100000ull, 0);
-    bench_ctx_switch("ctx_switch_64p", quick ? 5000ull : 100000ull, 64);
-    bench_ipc(quick ? 20000000ull : 400000000ull);
+    bench_pipe_rw(quick ? 20000ull : 400000ull);
+    bench_page_fault(mem, quick ? 1 : 8);
+    bench_ctx_switch("ctx_switch", quick ? 5000ull : 100000ull, 0, 0);
+    bench_ctx_switch("ctx_switch_64p", quick ? 5000ull : 100000ull, 64, 0);
+    bench_ctx_switch("wake_other_cpu", quick ? 2000ull : 20000ull, 0, 1);
+    probe_va_bits();
+    if (!kernel_only) {
+        bench_ipc(quick ? 20000000ull : 400000000ull);
 #ifdef HAVE_JIT_BENCH
-    bench_jit(quick ? 512 : 4096);
+        bench_jit(quick ? 512 : 4096);
 #else
-    {
-        result* r = add_result("jit_translate", "us/block");
-        snprintf(r->note, sizeof(r->note), "not measured on this OS/arch");
-    }
+        {
+            result* r = add_result("jit_translate", "us/block");
+            snprintf(r->note, sizeof(r->note), "not measured on this OS/arch");
+        }
 #endif
+    }
 
     if (json) {
         print_json(threads, quick);

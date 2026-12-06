@@ -41,6 +41,20 @@ TEST("agent: kernel log line lookup") {
              std::string("last line without newline"));
     CHECK(find_log_line(klog, "not there").empty());
     CHECK_EQ(trimmed("root=/dev/vda kpti=0\n"), std::string("root=/dev/vda kpti=0"));
+
+    // What the boot parameters did, in a fixed order; absent lines left out.
+    CHECK(kernel_boot_notes(klog).empty());
+    auto notes = kernel_boot_notes(
+        "<6>[    0.000000] AppArmor: AppArmor disabled by boot time parameter\n"
+        "<6>[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off\n"
+        "<6>[    0.010000] audit: disabled (until reboot)\n"
+        "<6>[    0.020000] cgroup: Disabling memory control group subsystem\n"
+        "<5>[    4.000000] audit: type=1400 audit(1.0:2): later line\n");
+    CHECK_EQ(notes.size(), 4u);
+    CHECK_EQ(notes[0], std::string("mem auto-init: stack:all(zero), heap alloc:off, heap free:off"));
+    CHECK_EQ(notes[1], std::string("audit: disabled (until reboot)"));
+    CHECK_EQ(notes[2], std::string("AppArmor: AppArmor disabled by boot time parameter"));
+    CHECK_EQ(notes[3], std::string("cgroup: Disabling memory control group subsystem"));
 }
 
 TEST("agent: cpu usage between samples") {
@@ -61,6 +75,7 @@ TEST("agent: /proc/<pid>/stat and status parsing") {
         st));
     CHECK_EQ(st.comm, std::string("Web Content (x)"));
     CHECK_EQ(st.ticks, 1000u);
+    CHECK_EQ(st.sys_ticks, 250u);
     CHECK_EQ(st.nice, 5);
     CHECK_EQ(st.threads, 31);
     CHECK_EQ(st.rss_pages, 2048u);

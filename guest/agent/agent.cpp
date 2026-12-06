@@ -365,6 +365,12 @@ Reply execute_slow(const Job& job) {
     if (job.op == "bench.run") {
         std::vector<std::string> argv = {lib("ideck-bench"), "--json"};
         if (a["quick"].as_bool(false)) argv.push_back("--quick");
+        // "only": "kernel" runs the benchmarks that go through the kernel
+        // (CI's kernel parameter A/B boots).
+        if (a["only"].string_or("") == "kernel") {
+            argv.push_back("--only");
+            argv.push_back("kernel");
+        }
         agent::RunResult r = agent::run(argv, 20 * 60 * 1000, 1 << 20);
         if (r.exit_code != 0) return fail("benchmark failed: " + r.output.substr(0, 2000));
         rep.result = parse_json_or_text(r.output);

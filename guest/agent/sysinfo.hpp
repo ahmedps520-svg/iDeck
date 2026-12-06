@@ -52,6 +52,10 @@ std::vector<std::string> parse_cpu_features(const std::string& cpuinfo);
 // "<level>[timestamp] " prefix; "" if none.
 std::string find_log_line(const std::string& log, const std::string& needle);
 std::string trimmed(std::string s);
+// Boot messages that show which kernel parameters took effect (allocation
+// zeroing, audit, security modules, a disabled memory cgroup), one line each
+// in this order, lines that are absent left out.
+std::vector<std::string> kernel_boot_notes(const std::string& log);
 
 ideck::Json static_info();
 ideck::Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& now);
@@ -59,6 +63,7 @@ ideck::Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTim
 struct ProcStat {
     std::string comm;
     uint64_t ticks = 0;      // utime + stime, in clock ticks
+    uint64_t sys_ticks = 0;  // stime alone: the part spent in the kernel
     int nice = 0;
     int threads = 0;
     uint64_t rss_pages = 0;
@@ -72,7 +77,8 @@ std::string status_value(const std::string& status, const std::string& key);
 // its nice value, thread count, resident size and allowed CPUs, plus totals
 // per command name. Blocks for the interval.
 // "cpu_s" is the CPU time a process has used since it started, which for
-// Steam right after its window appears is what the start cost.
+// Steam right after its window appears is what the start cost; "sys_s" is
+// the part of it spent in the kernel (system calls, page faults).
 // `threads_of`: processes with one of these command names also list their
 // busiest threads by name ("threads_top"), to see what an idle Steam does.
 ideck::Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>& threads_of = {});

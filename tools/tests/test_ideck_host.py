@@ -130,14 +130,46 @@ class LightAb(unittest.TestCase):
     def test_switch_sets_are_what_the_agent_accepts(self):
         # guest/agent/steam_ui.cpp, valid_webhelper_args.
         allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:+-")
-        labels = [label for label, _ in h.LIGHT_AB]
+        labels = [label for label, _, _ in h.LIGHT_AB]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((h.LIGHT_AB[0][1], h.LIGHT_AB[-1][1]), ("", ""))  # the control, twice
-        for label, switches in h.LIGHT_AB:
+        # The control, twice, from a warm file cache.
+        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", False), ("", False)))
+        for label, switches, cold in h.LIGHT_AB:
+            self.assertIsInstance(cold, bool, label)
             self.assertLessEqual(len(switches), 512, label)
             for word in (switches.split(" ") if switches else []):
                 self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
                 self.assertLessEqual(set(word), allowed, (label, word))
+
+
+class BootAb(unittest.TestCase):
+    def test_kernel_parameter_sets(self):
+        labels = [label for label, _ in h.BOOT_AB]
+        self.assertEqual(len(labels), len(set(labels)))
+        # The default command line first, and every set that is compared
+        # with it twice.
+        self.assertEqual(h.BOOT_AB[0], ("base", []))
+        self.assertEqual([words for _, words in h.BOOT_AB].count([]), 2)
+        self.assertEqual([words for _, words in h.BOOT_AB].count(h.LEAN_KERNEL), 2)
+        allowed = set("abcdefghijklmnopqrstuvwxyz0123456789=._")
+        for word in h.LEAN_KERNEL + h.NO_MEMCG:
+            self.assertLessEqual(set(word), allowed, word)
+        self.assertEqual(len(set(h.LEAN_KERNEL + h.NO_MEMCG)), len(h.LEAN_KERNEL + h.NO_MEMCG))
+        # None of them is on the default command line already (core/src/qemu_args.cpp).
+        default = (Path(__file__).resolve().parents[2] / "core" / "src" / "qemu_args.cpp").read_text()
+        for word in h.LEAN_KERNEL + h.NO_MEMCG:
+            self.assertNotIn(word.split("=")[0] + "=", default.replace("ideck.mode=", ""), word)
+
+    def test_steam_unit_starts_from_the_journal(self):
+        journal = (
+            "[   61.506944] ideck systemd[1]: Started ideck-steam.service - Steam (native ARM64 client) for iDeck.\n"
+            "[   62.351152] ideck ideck-steam-launch[604]: CProcessEnvironmentManager is ready\n"
+            "[  140.179112] ideck systemd[1]: Stopping ideck-steam.service - Steam (native ARM64 client) for iDeck...\n"
+            "[  145.221645] ideck systemd[1]: Started ideck-steam.service - Steam (native ARM64 client) for iDeck.\n"
+            "garbage Started ideck-steam.service\n"
+            "[oops] Started ideck-steam.service\n")
+        self.assertEqual(h.steam_service_starts(journal), [61.506944, 145.221645])
+        self.assertEqual(h.steam_service_starts(""), [])
 
 
 class SteamWindowSettled(unittest.TestCase):
@@ -153,6 +185,19 @@ class SteamWindowSettled(unittest.TestCase):
         self.assertFalse(h.steam_window_settled(6788, 34504))
         self.assertFalse(h.steam_window_settled(4319, 4319))
         self.assertFalse(h.steam_window_settled(0, 34504))
+
+    def test_window_is_up_from_the_first_of_the_frames_that_stayed(self):
+        # Blank, splash, splash, empty dialog, then the page from t=39.
+        frames = [(27.0, 4319), (30.0, 159021), (33.0, 121000), (36.0, 6788), (39.0, 38088)]
+        self.assertIsNone(h.settled_since(frames))                      # one frame of the page
+        self.assertIsNone(h.settled_since(frames + [(42.0, 38106)]))    # the same for 3 s only
+        self.assertEqual(h.settled_since(frames + [(42.0, 38106), (45.0, 38070)]), 39.0)
+        # Two splash frames of nearly the same size 3 s apart are not the window ...
+        self.assertIsNone(h.settled_since([(30.0, 150000), (33.0, 151000)]))
+        # ... and a window that changed in between counts from the change.
+        self.assertIsNone(h.settled_since([(30.0, 38000), (36.0, 38050), (39.0, 60000), (42.0, 60100)]))
+        self.assertIsNone(h.settled_since([(30.0, 4319), (36.0, 4319), (42.0, 4319)]))
+        self.assertIsNone(h.settled_since([]))
 
 
 if __name__ == "__main__":

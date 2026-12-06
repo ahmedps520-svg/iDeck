@@ -198,6 +198,34 @@ def steam_window_settled(previous_png_bytes: int, png_bytes: int) -> bool:
     return abs(png_bytes - previous_png_bytes) <= 0.03 * previous_png_bytes
 
 
+def settled_since(frames: list, hold_s: float = 5.0):
+    """frames: (time, png_bytes) of screenshots, oldest first. The time since
+    which the drawn window has looked the same (steam_window_settled) for at
+    least hold_s, or None."""
+    if not frames:
+        return None
+    last_t, last_size = frames[-1]
+    since = last_t
+    for t, size in reversed(frames[:-1]):
+        if not steam_window_settled(size, last_size):
+            break
+        since = t
+    return since if last_t - since >= hold_s else None
+
+
+def steam_service_starts(journal: str) -> list:
+    """Seconds since boot of every start of ideck-steam.service, from journal
+    lines like "[  254.221645] ideck systemd[1]: Started ideck-steam.service - ..."."""
+    out = []
+    for ln in journal.splitlines():
+        if "Started ideck-steam.service" in ln and ln.startswith("[") and "]" in ln:
+            try:
+                out.append(float(ln[1:ln.index("]")]))
+            except ValueError:
+                pass
+    return out
+
+
 def parse_jit_info(text: str) -> dict:
     """Numbers from QEMU's `info jit` (QMP x-query-jit): how full the TCG
     code buffer is, how many translation blocks exist, and how often the
@@ -220,20 +248,57 @@ def parse_jit_info(text: str) -> dict:
     return out
 
 
-# --steam-light-ab: label and extra switches for steamwebhelper ("+" is a
-# space inside one switch). Each is a way Chromium could do less work on an
-# emulated CPU; none is used by default until it shows a gain here.
-# Measured in run 47438014152 and not better than "base" (docs/PERFORMANCE.md):
-#   --js-flags=--jitless (no JIT compiler at all: typed text was not on
-#     screen 10 s after the last key),
-#   --in-process-gpu (one process fewer, same times),
-#   --disable-lcd-text --force-prefers-reduced-motion --disable-smooth-scrolling.
+# --steam-light-ab: label, extra switches for steamwebhelper ("+" is a space
+# inside one switch), and whether Linux's file cache is emptied before the
+# start. Each switch set is a way Chromium could do less work on an emulated
+# CPU; none is used by default until it shows a gain here.
+# Measured and not better than "base" (docs/PERFORMANCE.md):
+#   run 47438014152: --js-flags=--jitless (no JIT compiler at all: typed text
+#     was not on screen 10 s after the last key), --in-process-gpu (one process
+#     fewer, same times), --disable-lcd-text --force-prefers-reduced-motion
+#     --disable-smooth-scrolling;
+#   run 47564480517: --js-flags=--no-maglev+--no-turbofan (5 of 150 typed
+#     letters on screen).
 LIGHT_AB = [
-    ("base", ""),
-    # V8 without its optimising compilers (interpreter and baseline only):
-    # less generated code for QEMU to translate and throw away again.
-    ("no-opt", "--js-flags=--no-maglev+--no-turbofan"),
-    ("base-again", ""),
+    ("base", "", False),
+    # The same start with nothing of Steam in memory: what reading it from
+    # the disk adds. Every first start after the iPad boots Linux is cold.
+    ("cold", "", True),
+    ("base-again", "", False),
+]
+
+# Kernel boot parameters that take work out of every system call, page fault
+# and page-table walk. Debian's kernel has all of this on (its config sets
+# AUDIT, RANDOMIZE_KSTACK_OFFSET_DEFAULT, INIT_ON_ALLOC_DEFAULT_ON,
+# HARDENED_USERCOPY, PSI, AppArmor as default LSM and ARM64_VA_BITS_52), and
+# under emulation all of it is emulated code:
+#   audit=0                      no audit record kept for each system call
+#                                (journald turns auditing on at boot)
+#   randomize_kstack_offset=off  no random number drawn for each system call
+#   init_on_alloc=0              kernel objects not zeroed when allocated
+#   hardened_usercopy=off        no bounds check on each user/kernel copy
+#   psi=0                        no stall accounting on each scheduler switch
+#   apparmor=0                   no AppArmor hook on each file and socket call
+#   arm64.nolva                  48-bit addresses: four page-table levels
+#                                instead of five on QEMU's "max" CPU (LPA2)
+# The VM runs one user's Linux and nothing else: these are hardening for
+# shared machines. Measured one at a time by --bench-only boots (runtime.yml,
+# kernel_ab) and together by whole Steam starts (--steam-boot-ab).
+LEAN_KERNEL = ["audit=0", "randomize_kstack_offset=off", "init_on_alloc=0", "hardened_usercopy=off",
+               "psi=0", "apparmor=0", "arm64.nolva"]
+# No memory accounting per cgroup on each page fault. systemd runs without
+# the memory controller; kept apart because it changes more than a check.
+NO_MEMCG = ["cgroup_disable=memory"]
+
+# --steam-boot-ab: label and extra kernel parameters, one boot of the same
+# disks each. "base" and "lean" run twice: the difference between the two
+# runs of one set is the noise of this measurement.
+BOOT_AB = [
+    ("base", []),
+    ("lean", LEAN_KERNEL),
+    ("lean-nomemcg", LEAN_KERNEL + NO_MEMCG),
+    ("base-again", []),
+    ("lean-again", LEAN_KERNEL),
 ]
 
 
@@ -348,6 +413,16 @@ def main() -> int:
                     help="restart Steam with each set of extra Chromium switches in LIGHT_AB and time its window")
     ap.add_argument("--steam-zink-check", action="store_true",
                     help="restart Steam with its UI on the GPU through Zink and check that the window draws")
+    ap.add_argument("--steam-boot-ab", action="store_true",
+                    help="after the test, boot the same disks once per entry of BOOT_AB (extra kernel "
+                         "parameters) and time Steam's window and the typing test")
+    ap.add_argument("--bench-group", default="", choices=["", "kernel"],
+                    help="with --bench-only: run only this group of benchmarks (ideck-bench --only)")
+    ap.add_argument("--no-fpcheck", action="store_true",
+                    help="with --bench-only: skip the floating-point instruction check")
+    ap.add_argument("--perf", default="",
+                    help="path of Linux perf: sample QEMU's own threads (sudo, software clock) during one "
+                         "Steam start and while typing, with --steam-light-ab")
     a = ap.parse_args()
     if a.bench_only:
         a.cmdline_add.append("ideck.noprovision")
@@ -405,6 +480,8 @@ def main() -> int:
         report["boot_seconds"] = round(time.time() - t0, 1)
         log("agent-ready", ready)
         report["kpti"] = (ready or {}).get("kpti", "")
+        # Boot messages that show which kernel parameters took effect.
+        report["kernel_log"] = (ready or {}).get("kernel_log")
         log("status", agent.request("status"))
 
         def fpcheck():
@@ -419,8 +496,12 @@ def main() -> int:
             log("fpcheck", r, ok=bool(r.get("match")) and bool(r.get("flags_match")))
 
         if a.bench_only:
-            fpcheck()
-            bench = agent.request("bench.run", {"quick": False}, timeout=3600)
+            if not a.no_fpcheck:
+                fpcheck()
+            bench_args: dict = {"quick": False}
+            if a.bench_group:
+                bench_args["only"] = a.bench_group
+            bench = agent.request("bench.run", bench_args, timeout=3600)
             (a.report / "bench.json").write_text(json.dumps(bench, indent=2))
             report["bench"] = {r["name"]: r.get("value") for r in bench.get("results", []) if r.get("ok")}
             log("benchmark", report["bench"])
@@ -613,47 +694,69 @@ def main() -> int:
             report["steam_ui"] = ui
             jit("after-ui")
 
-        # A/B of Steam launch options: restart Steam with each set and time
-        # it until the sign-in window is drawn again (a blank screen is ~4 KB
-        # as PNG, the sign-in window ~34 KB), then sample processes and CPU.
-        # --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
+        def wait_for_window(label: str, t_start: float, limit_s: float):
+            """Screenshots about every 3 s until Steam's sign-in window is up.
+            Returns the times of the first drawn frame and of the settled
+            window (None if not seen).
+
+            Steam first shows a splash ("Waiting for network..." over fading
+            cover art), then an empty dialog, then the sign-in page. A fast
+            run catches the splash as a large frame (runs 45263787477 and
+            45264491797), so the window counts as up from the first of the
+            frames that stayed drawn and about the same for 5 s: the page is
+            static, the splash is not."""
+            first_at = window_at = None
+            frames: list = []
+            while time.time() - t_start < limit_s:
+                size = screenshot(f"screen-ab-{label}")
+                now = time.time()
+                if size > 25000 and first_at is None:
+                    first_at = now
+                    shutil.copyfile(a.report / f"screen-ab-{label}.png",
+                                    a.report / f"screen-ab-{label}-first.png")
+                frames.append((now, size))
+                window_at = settled_since(frames)
+                if window_at is not None:
+                    break
+                agent.wait_event("__none__", 2)
+            return first_at, window_at
+
+        # A/B of Steam launch options: stop Steam, start it with each set and
+        # time it until the sign-in window is drawn again (a blank screen is
+        # ~4 KB as PNG, the sign-in window ~34 KB), then sample processes and
+        # CPU. --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
         # kept versus iDeck's override.
-        def restart_timing(label: str, options: dict) -> dict:
+        def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False) -> dict:
+            """Stops Steam, starts it with these options and times its window
+            from the start request. cold: Linux's file cache is emptied in
+            between, so Steam is read from the disk again. profile: QEMU is
+            sampled on the host during the start (--perf)."""
             res: dict = dict(options)
             try:
                 agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui,
                                                   **options})
-                t_start = time.time()
-                agent.request("steam.restart", timeout=120)
-                # Wait for the old window to go, then for the new one.
-                blank_at = None
-                while time.time() - t_start < 120:
+                t_stop = time.time()
+                agent.request("steam.stop", timeout=120)
+                while time.time() - t_stop < 90:
+                    if agent.request("steam.status").get("service") in ("inactive", "failed"):
+                        break
+                    agent.wait_event("__none__", 1)
+                # The old window must be gone before the new one is looked for.
+                blank = False
+                while time.time() - t_stop < 150:
                     if screenshot(f"screen-ab-{label}") < 10000:
-                        blank_at = time.time()
+                        blank = True
                         break
-                    agent.wait_event("__none__", 3)
-                res["stopped_s"] = round(blank_at - t_start, 1) if blank_at else None
-                # Steam first shows a splash ("Waiting for network..." over fading
-                # cover art), then an empty dialog, then the sign-in page. A fast
-                # run catches the splash as a large frame (runs 45263787477 and
-                # 45264491797), so the window counts as up when two frames 5 s
-                # apart are both drawn and about the same: the page is static,
-                # the splash is not.
-                window_at = None
-                first_at = None
-                prev = (0, 0.0)
-                while blank_at and time.time() - t_start < 900:
-                    size = screenshot(f"screen-ab-{label}")
-                    now = time.time()
-                    if size > 25000 and first_at is None:
-                        first_at = now
-                        shutil.copyfile(a.report / f"screen-ab-{label}.png",
-                                        a.report / f"screen-ab-{label}-first.png")
-                    if steam_window_settled(prev[0], size):
-                        window_at = prev[1]
-                        break
-                    prev = (size, now)
-                    agent.wait_event("__none__", 5)
+                    agent.wait_event("__none__", 2)
+                res["stop_s"] = round(time.time() - t_stop, 1)
+                if cold:
+                    agent.request("mem.drop_caches", timeout=120)
+                    res["cold"] = True
+                perf_job = perf_start(f"start-{label}", 40) if profile else None
+                t_start = time.time()
+                agent.request("steam.start", timeout=120)
+                first_at, window_at = wait_for_window(label, t_start, 900) if blank else (None, None)
+                perf_finish(perf_job)
                 res["first_frame_s"] = round(first_at - t_start, 1) if first_at else None
                 res["window_s"] = round(window_at - t_start, 1) if window_at else None
                 if window_at:
@@ -684,26 +787,66 @@ def main() -> int:
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
             return res
 
+        def perf_start(label: str, seconds: int):
+            """Samples QEMU's own threads on the host for `seconds`: which of
+            its functions the emulation spends its time in."""
+            if not a.perf:
+                return None
+            data = run / f"perf-{label}.data"
+            try:
+                proc = subprocess.Popen(["sudo", a.perf, "record", "-q", "-e", "cpu-clock", "-F", "499",
+                                         "-p", str(qemu.pid), "-o", str(data), "--", "sleep", str(seconds)],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                log(f"perf-{label}", str(e), ok=False)
+                return None
+            return label, data, proc
+
+        def perf_finish(job) -> None:
+            if not job:
+                return
+            label, data, proc = job
+            try:
+                proc.wait(timeout=600)
+                sizes = {}
+                # By QEMU thread, by thread and object, and by function.
+                for name, sort in (("threads", "comm"), ("objects", "comm,dso"), ("symbols", "dso,symbol")):
+                    out = subprocess.run(["sudo", a.perf, "report", "-i", str(data), "--stdio", "--sort", sort,
+                                          "--percent-limit", "0.3"], capture_output=True, text=True, timeout=900)
+                    lines = out.stdout.splitlines()[:400]
+                    (a.report / f"perf-{label}-{name}.txt").write_text("\n".join(lines) + "\n")
+                    sizes[name] = len(lines)
+                log(f"perf-{label}", sizes, ok=all(sizes.values()))
+            except Exception as e:  # noqa: BLE001
+                log(f"perf-{label}", str(e), ok=False)
+            finally:
+                subprocess.run(["sudo", "rm", "-f", str(data)], check=False)
+
         # What one interaction costs: TYPING_TEXT typed into the account-name
         # field of the sign-in window (Steam's React form is laid out and
         # drawn again for every letter), against the same time spent idle
-        # just before. Nothing is submitted.
-        def typing_cost(label: str) -> dict:
+        # just before. Nothing is submitted. profile: QEMU is sampled on the
+        # host while the keys arrive (--perf).
+        def typing_cost(label: str, profile: bool = False) -> dict:
             res: dict = {"chars": len(TYPING_TEXT)}
 
-            def used() -> dict:
+            def used() -> tuple:
+                # CPU time since start per command, and the part of it spent
+                # in the kernel (absent from agents before runtime 0.1.16).
                 t = agent.request("top", {"interval_ms": 1000, "limit": 1}, timeout=30)
-                return {g.get("comm"): g.get("cpu_s") for g in t.get("by_command") or []
-                        if g.get("comm") in ("steam", "steamwebhelper", "Xorg")}
+                groups = [g for g in t.get("by_command") or [] if g.get("comm") in ("steam", "steamwebhelper", "Xorg")]
+                return ({g.get("comm"): g.get("cpu_s") for g in groups},
+                        {g.get("comm"): g.get("sys_s") for g in groups})
             try:
                 window = 25
                 res["png_before"] = screenshot(f"screen-typing-{label}-before")
-                c0, t0 = used(), time.time()
+                (c0, s0), t0 = used(), time.time()
                 agent.wait_event("__none__", window)
-                c1, t1 = used(), time.time()
+                (c1, s1), t1 = used(), time.time()
                 for ev in qmp_click_events(*TYPING_FIELD, 1280, 720):
                     qmp.run("input-send-event", ev)
                 time.sleep(0.5)
+                perf_job = perf_start(f"typing-{label}", 16) if profile else None
 
                 def type_text() -> None:
                     for ev in qmp_key_events(TYPING_TEXT):
@@ -726,9 +869,14 @@ def main() -> int:
                     res["while_typing"] = {"error": str(e)}
                 typer.join(120)
                 agent.wait_event("__none__", max(1, window - (time.time() - t1)))
-                c2, t2 = used(), time.time()
+                (c2, s2), t2 = used(), time.time()
                 res["cpu_s"] = typing_extra_cpu(c0, c1, c2, t1 - t0, t2 - t1)
                 res["cpu_s_total"] = round(sum(res["cpu_s"].values()), 1)
+                # The part of that spent in the kernel: system calls, page
+                # faults and switches between threads.
+                res["kernel_cpu_s"] = typing_extra_cpu(s0, s1, s2, t1 - t0, t2 - t1)
+                res["kernel_cpu_s_total"] = round(sum(res["kernel_cpu_s"].values()), 1)
+                perf_finish(perf_job)
                 res["idle_cpu_s_per_min"] = {k: round((c1[k] - c0[k]) * 60 / (t1 - t0), 1)
                                              for k in c0 if k in c1 and None not in (c0[k], c1[k])}
                 res["png_after"] = screenshot(f"screen-typing-{label}-after")
@@ -750,8 +898,8 @@ def main() -> int:
             # steam-path/taskset. "base" runs first and last: the difference
             # between those two is the noise of this measurement.
             ab: dict = {}
-            for label, switches in LIGHT_AB:
-                res = restart_timing(f"light-{label}", {"webhelper_args": switches})
+            for label, switches, cold in LIGHT_AB:
+                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold=cold)
                 try:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
                     got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
@@ -765,9 +913,16 @@ def main() -> int:
                 ab[label] = res
             report["light_ab"] = ab
             log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                                "still_drawn", "error")},
+                                                                "still_drawn", "cold", "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
+            if a.perf:
+                # One more start and one more typing test with QEMU sampled on
+                # the host. Kept out of the timed runs above: sampling costs.
+                report["perf_start"] = restart_timing("light-perf", {"webhelper_args": ""}, profile=True)
+                if report["perf_start"].get("window_s") is not None:
+                    report["perf_typing"] = typing_cost("perf", profile=True)
+                    log("perf-typing", report["perf_typing"])
         if a.steam_zink_check and window_seen_at is not None:
             # GPU-drawn Steam UI through Zink. CI's Vulkan is lavapipe (CPU),
             # so this checks that the window draws, not how fast.
@@ -820,6 +975,72 @@ def main() -> int:
         qemu.wait(timeout=180)
         log("shutdown", {"qemu_exit": qemu.returncode})
         rc = 0
+
+        # Kernel parameters against whole Steam starts: the same disks booted
+        # once per entry of BOOT_AB. Each boot is what the iPad does when
+        # iDeck opens: Linux boots, Steam starts with nothing in memory.
+        def boot_variant(label: str, words: list) -> dict:
+            nonlocal qemu, qmp, agent
+            res: dict = {"cmdline_add": " ".join(words)}
+            argv2 = list(argv)
+            i = argv2.index("-append") + 1
+            argv2[i] = " ".join(argv2[i].split() + [w for w in words if w not in argv2[i].split()])
+            for k, v in enumerate(argv2):
+                if v.startswith("file,id=con0,path="):
+                    argv2[k] = "file,id=con0,path=" + str(a.report / f"console-boot-{label}.log")
+            t_start = time.time()
+            qemu = subprocess.Popen(argv2, stdout=open(a.report / f"qemu-boot-{label}.log", "w"),
+                                    stderr=subprocess.STDOUT)
+            try:
+                qmp = QMP(str(run / "q.sock"))
+                agent = Agent(LineChannel(str(run / "c.sock")), log)
+                ready = agent.wait_event("ready", a.timeout_boot)
+                if ready is None:
+                    raise TimeoutError("agent not ready")
+                res["boot_s"] = round(time.time() - t_start, 1)
+                res["cmdline"] = ready.get("cmdline")
+                res["kernel_log"] = ready.get("kernel_log")
+                first_at, window_at = wait_for_window(f"boot-{label}", t_start, 1500)
+                res["first_frame_s"] = round(first_at - t_start, 1) if first_at else None
+                res["window_s"] = round(window_at - t_start, 1) if window_at else None
+                tail = agent.request("logs", {"unit": "ideck-steam.service", "lines": 400}, timeout=120)
+                (a.report / f"journal-steam-boot-{label}.txt").write_text(tail.get("output", ""))
+                # Provisioning runs before Steam's unit (in CI with its whole
+                # self-test, every boot), so the time that compares is from
+                # the unit's start (seconds since boot, from the journal) to
+                # the window. QEMU starts the kernel within a fraction of a
+                # second of t_start.
+                starts = steam_service_starts(tail.get("output", ""))
+                res["steam_starts"] = starts
+                if window_at and starts:
+                    res["steam_to_window_s"] = round(res["window_s"] - starts[0], 1)
+                if window_at:
+                    agent.wait_event("__none__", 20)
+                    res["top_at_s"] = round(time.time() - t_start, 1)
+                    res["top"] = top(f"boot-{label}")
+                    res["typing"] = typing_cost(f"boot-{label}")
+            except Exception as e:  # noqa: BLE001
+                res["error"] = repr(e)
+            finally:
+                try:
+                    agent.request("power.off")
+                    qemu.wait(timeout=180)
+                except Exception:  # noqa: BLE001
+                    qemu.kill()
+                    qemu.wait(timeout=30)
+            log(f"steam-boot-{label}", res, ok=res.get("window_s") is not None)
+            return res
+
+        if a.steam_boot_ab and window_seen_at is not None:
+            report["boot_ab"] = {}
+            for label, words in BOOT_AB:
+                report["boot_ab"][label] = boot_variant(label, words)
+            log("steam-boot-ab", {k: {f: v.get(f) for f in ("boot_s", "window_s", "steam_to_window_s", "kernel_log",
+                                                             "error")}
+                                  | {"typing_cpu_s": (v.get("typing") or {}).get("cpu_s_total"),
+                                     "typing_kernel_cpu_s": (v.get("typing") or {}).get("kernel_cpu_s_total"),
+                                     "text_drawn": (v.get("typing") or {}).get("text_drawn")}
+                                  for k, v in report["boot_ab"].items()})
     except Exception as e:  # noqa: BLE001
         log("error", repr(e), ok=False)
     finally:

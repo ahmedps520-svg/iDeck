@@ -41,6 +41,15 @@ std::string find_log_line(const std::string& log, const std::string& needle) {
     return line;
 }
 
+std::vector<std::string> kernel_boot_notes(const std::string& log) {
+    std::vector<std::string> out;
+    for (const char* needle : {"mem auto-init:", "audit: ", "LSM: ", "AppArmor: ", "Disabling memory control group"}) {
+        std::string line = find_log_line(log, needle);
+        if (!line.empty()) out.push_back(line.substr(0, 200));
+    }
+    return out;
+}
+
 std::string trimmed(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ' || s.back() == '\0')) s.pop_back();
     return s;
@@ -205,6 +214,9 @@ Json static_info() {
         if (n > 0) {
             buf.resize(static_cast<size_t>(n));
             j.set("kpti", find_log_line(buf, "kernel page table isolation"));
+            Json notes = Json::array();
+            for (const auto& line : kernel_boot_notes(buf)) notes.push(line);
+            j.set("kernel_log", std::move(notes));
         }
     }
 #endif
@@ -272,7 +284,8 @@ bool parse_proc_stat(const std::string& stat, ProcStat& out) {
     std::vector<std::string> f;  // f[0] is field 3 (state), so field N is f[N - 3]
     for (std::string w; rest >> w;) f.push_back(w);
     if (f.size() < 22) return false;
-    out.ticks = std::strtoull(f[11].c_str(), nullptr, 10) + std::strtoull(f[12].c_str(), nullptr, 10);
+    out.sys_ticks = std::strtoull(f[12].c_str(), nullptr, 10);
+    out.ticks = std::strtoull(f[11].c_str(), nullptr, 10) + out.sys_ticks;
     out.nice = std::atoi(f[16].c_str());
     out.threads = std::atoi(f[17].c_str());
     out.rss_pages = std::strtoull(f[21].c_str(), nullptr, 10);
@@ -352,6 +365,7 @@ Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>
         int processes = 0;
         uint64_t rss_pages = 0;  // RSS counts shared pages in every process
         uint64_t ticks = 0;      // CPU time since each process started
+        uint64_t sys_ticks = 0;  // the part of it spent in the kernel
     };
     auto seconds = [&](uint64_t ticks) { return hz > 0 ? round1(static_cast<double>(ticks) / hz) : 0.0; };
     std::map<std::string, Group> by_comm;
@@ -366,6 +380,7 @@ Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>
         g.processes += 1;
         g.rss_pages += st.rss_pages;
         g.ticks += st.ticks;
+        g.sys_ticks += st.sys_ticks;
     }
     std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.cpu > y.cpu; });
 
@@ -382,6 +397,7 @@ Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>
         p.set("rss_mb", round1(static_cast<double>(row.st->rss_pages) * page_mb));
         p.set("cpus", status_value(status, "Cpus_allowed_list"));
         p.set("cpu_s", seconds(row.st->ticks));
+        p.set("sys_s", seconds(row.st->sys_ticks));
         // Threads of this process, busiest first (names are cut to 15
         // characters by the kernel; several threads may share one).
         std::vector<std::pair<double, std::string>> threads;
@@ -415,6 +431,7 @@ Json top_processes(int interval_ms, size_t limit, const std::vector<std::string>
         e.set("processes", groups[i].second.processes);
         e.set("rss_mb", round1(static_cast<double>(groups[i].second.rss_pages) * page_mb));
         e.set("cpu_s", seconds(groups[i].second.ticks));
+        e.set("sys_s", seconds(groups[i].second.sys_ticks));
         g.push(std::move(e));
     }
     auto total = cpu_usage(cpu_a, cpu_b);

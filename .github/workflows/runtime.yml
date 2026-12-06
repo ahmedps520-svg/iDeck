@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       kernel_ab:
-        description: Also run the kernel/CPU-model benchmark A/B boots (~15 min)
+        description: Also run the kernel parameter benchmark boots, one parameter per boot (~20 min)
         type: boolean
         default: false
       tb_cache_mb:
@@ -47,7 +47,11 @@ on:
         type: boolean
         default: false
       steam_light_ab:
-        description: Boot test only - restart Steam with each set of extra Chromium switches (tools/ideck_host.py LIGHT_AB) and time its window (~20 min)
+        description: Boot test only - restart Steam warm and cold (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~15 min)
+        type: boolean
+        default: false
+      steam_boot_ab:
+        description: Boot test only - boot the same disks once per kernel parameter set (tools/ideck_host.py BOOT_AB) and time Steam's window (~25 min)
         type: boolean
         default: false
       boot_test:
@@ -97,45 +101,71 @@ jobs:
             --fpcheck build/core/ideck-fpcheck-aarch64-linux-musl --out out
           sudo chown -R "$USER" out
           ls -la out
-      - name: Kernel and CPU model benchmark (A/B boots without provisioning)
+      - name: Kernel parameter benchmark (one parameter per boot, no provisioning)
         if: inputs.kernel_ab
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: |
+          # The app's engine and CPU model, the default kernel command line,
+          # and one more kernel parameter per boot; then the whole set
+          # (LEAN_KERNEL in tools/ideck_host.py). Only the benchmarks that go
+          # through the kernel run (ideck-bench --only kernel). "base" and
+          # "lean" run twice: their spread is the noise.
+          # Earlier A/Bs of this step: kpti (run 43218566550), CPU models and
+          # the engine options (run 45183440240).
+          ENGINE=""
+          if [ -n "${{ steps.qemu.outputs.qemu }}" ]; then
+            ENGINE="--qemu ${{ steps.qemu.outputs.qemu }} --host-vfp --tlb-keep-global"
+          fi
           variant() {
+            local name="$1" add="" w
+            shift
+            for w in "$@"; do add="$add --cmdline-add $w"; done
+            # shellcheck disable=SC2086
             python3 tools/ideck_host.py --core build/core/libideck_core.so --runtime out \
-              --report "out/boot-test/bench-$1" --memory 4096 --cpus 4 --bench-only "${@:2}" \
-              > "out/bench-$1.log" 2>&1 || echo "::warning::benchmark variant $1 failed"
+              --report "out/boot-test/bench-$name" --memory 4096 --cpus 4 --cpu-model max --tb-cache-mb 1024 \
+              --bench-only --bench-group kernel --no-fpcheck $ENGINE $add \
+              > "out/bench-$name.log" 2>&1 || echo "::warning::benchmark variant $name failed"
           }
           mkdir -p out/boot-test
-          # Same kernel command line as the device; only the CPU model differs.
-          # "max" (PAuth/SVE/SME off) adds FEAT_MOPS, which glibc uses for
-          # memcpy (mem_copy_glibc). kpti A/B: run 43218566550.
-          variant n1 --cpu-model neoverse-n1
-          variant max --cpu-model max
-          # iDeck's QEMU build (engine/qemu): the same binary with its
-          # floating point in helpers and on the host CPU. Each run also
-          # checks every FP instruction pattern against the hardware
-          # reference in the image (fpcheck in the report).
-          Q="${{ steps.qemu.outputs.qemu }}"
-          if [ -n "$Q" ]; then
-            variant engine-helpers --cpu-model max --qemu "$Q"
-            variant engine-native-fp --cpu-model max --qemu "$Q" --host-vfp
-            variant engine-native-fp-tlb --cpu-model max --qemu "$Q" --host-vfp --tlb-keep-global
-          fi
+          LEAN="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import ideck_host as h; print(" ".join(h.LEAN_KERNEL))')"
+          NOMEMCG="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import ideck_host as h; print(" ".join(h.NO_MEMCG))')"
+          echo "lean: $LEAN; no memcg: $NOMEMCG"
+          variant 00-base
+          for w in $LEAN $NOMEMCG; do
+            variant "10-$(echo "$w" | tr -c 'a-z0-9\n' '-')" "$w"
+          done
+          # shellcheck disable=SC2086
+          variant 20-lean $LEAN
+          # shellcheck disable=SC2086
+          variant 21-lean-nomemcg $LEAN $NOMEMCG
+          variant 30-base-again
+          # shellcheck disable=SC2086
+          variant 31-lean-again $LEAN
           python3 - <<'PY'
           import json, pathlib
+          rows = []
           for d in sorted(pathlib.Path("out/boot-test").glob("bench-*")):
               try:
                   r = json.loads((d / "report.json").read_text())
               except (OSError, ValueError) as e:
                   print(d.name, "no report:", e)
                   continue
-              print(f"{d.name}: boot {r.get('boot_seconds')} s; kpti: {r.get('kpti')!r}")
-              fp = r.get("fpcheck") or {}
-              print(f"    fpcheck: match {fp.get('match')}, flags {fp.get('flags_match')}, "
-                    f"{fp.get('patterns')} patterns, {fp.get('seconds')} s + {fp.get('mix_seconds')} s")
+              rows.append((d.name[len("bench-"):], r))
+              extra = [w for w in (r.get("kernel_cmdline") or "").split() if w not in
+                       (rows[0][1].get("kernel_cmdline") or "").split()]
+              print(f"{d.name}: boot {r.get('boot_seconds')} s; added: {' '.join(extra) or '-'}")
+              for line in r.get("kernel_log") or []:
+                  print("    kernel:", line)
               print("   ", json.dumps(r.get("bench")))
+          names = ["syscall", "pipe_rw", "page_fault", "ctx_switch", "ctx_switch_64p", "wake_other_cpu",
+                   "mem_latency", "user_va_bits"]
+          print()
+          print("variant".ljust(34) + "".join(n.rjust(16) for n in names))
+          for name, r in rows:
+              b = r.get("bench") or {}
+              print(name.ljust(34) + "".join((f"{b[n]:.0f}" if isinstance(b.get(n), (int, float)) else "-").rjust(16)
+                                             for n in names))
           PY
       - name: Boot test (QEMU TCG, provisioning, Steam, benchmark)
         id: boot
@@ -158,6 +188,17 @@ jobs:
           EXTRA="$EXTRA --cpu-model ${{ inputs.cpu_model || 'max' }}"
           if [ "${{ inputs.steam_light_ab }}" = "true" ]; then
             EXTRA="$EXTRA --steam-light-ab"
+            # perf for the host-side profile of QEMU; the run goes on without it.
+            bash tools/ci_apt.sh "linux-tools-$(uname -r)" || bash tools/ci_apt.sh linux-tools-generic || true
+            PERF="$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1 || true)"
+            if [ -n "$PERF" ] && sudo "$PERF" --version; then
+              EXTRA="$EXTRA --perf $PERF"
+            else
+              echo "::warning::perf is not available on this runner; no host profile"
+            fi
+          fi
+          if [ "${{ inputs.steam_boot_ab }}" = "true" ]; then
+            EXTRA="$EXTRA --steam-boot-ab"
           fi
           if [ -n "${{ steps.qemu.outputs.qemu }}" ]; then
             EXTRA="$EXTRA --qemu ${{ steps.qemu.outputs.qemu }}"
