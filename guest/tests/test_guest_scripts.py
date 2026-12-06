@@ -153,5 +153,37 @@ class SetResolutionModeline(unittest.TestCase):
         self.assertEqual(self.modeline(100000, 720, 60).returncode, 2)
 
 
+class WebHelperShim(unittest.TestCase):
+    """steam-path/taskset: what Steam's web helper is started with."""
+
+    SHIM = ROOT / "guest" / "rootfs" / "usr" / "lib" / "ideck" / "steam-path" / "taskset"
+
+    def run_shim(self, extra):
+        import shutil
+        import subprocess
+        sh = shutil.which("sh")
+        if os.name == "nt" or not sh:
+            self.skipTest("needs a POSIX shell and exec bits")
+        with tempfile.TemporaryDirectory() as d:
+            helper = Path(d) / "steamwebhelper"
+            helper.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+            helper.chmod(0o755)
+            env = {**os.environ, "IDECK_STEAM_WEBHELPER_ARGS": extra}
+            r = subprocess.run([sh, str(self.SHIM), "0x7c", str(helper), "--steam-own", "--x=y z"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.splitlines()
+
+    def test_cache_limit_comes_after_steams_switches(self):
+        self.assertEqual(self.run_shim(""), ["--steam-own", "--x=y z", "--disk-cache-size=536870912"])
+
+    def test_a_ci_runs_switches_come_last(self):
+        # Chromium uses the last of two equal switches; "+" is a space, and a
+        # "*" is not a file pattern.
+        self.assertEqual(self.run_shim("--disk-cache-size=0 --js-flags=--a+--b --p=*"),
+                         ["--steam-own", "--x=y z", "--disk-cache-size=536870912",
+                          "--disk-cache-size=0", "--js-flags=--a --b", "--p=*"])
+
+
 if __name__ == "__main__":
     unittest.main()

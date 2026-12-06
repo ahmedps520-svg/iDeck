@@ -289,8 +289,9 @@ Reply execute_slow(const Job& job) {
         std::string gl = a["webhelper_zink"].as_bool(false) ? "zink" : "";
         if (a["webhelper_gl"].string_or("") == "zink-cpu") gl = "zink-cpu";
         env += "IDECK_STEAM_WEBHELPER_GL=" + gl + "\n";
-        // Extra Chromium switches for steamwebhelper, replacing the
-        // launcher's own (CI A/B runs; the app does not send this).
+        // Extra Chromium switches for steamwebhelper, after the ones
+        // steam-path/taskset always adds (CI A/B runs; the app does not
+        // send this).
         if (a["webhelper_args"].is_string()) {
             const std::string extra = a["webhelper_args"].as_string();
             if (!agent::valid_webhelper_args(extra)) return fail("webhelper_args: switches starting with -- only");

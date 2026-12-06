@@ -179,6 +179,26 @@ class LightAb(unittest.TestCase):
         self.assertLessEqual(h.LIGHT_TYPED, warm)
         self.assertLessEqual({"base", "base-again"}, h.LIGHT_TYPED)
 
+    def test_the_launchers_cache_limit_lets_the_compiled_main_script_in(self):
+        # steam-path/taskset as it is in this tree.
+        sizes = [int(w.split("=", 1)[1]) for w in h.shim_switches() if w.startswith("--disk-cache-size=")]
+        self.assertEqual(len(sizes), 1, h.shim_switches())
+        # Chromium keeps no entry larger than an eighth of the limit. The
+        # compiled form of sp.js was 34,352,000 bytes (run 47708045298);
+        # half as much again for the script growing. The limit is an int.
+        self.assertGreaterEqual(sizes[0] // 8, 34352000 * 3 // 2)
+        self.assertLess(sizes[0], 2 ** 31)
+        self.assertLess(4819040, h.CODE_CACHE_BIG_ENTRY)   # the next largest entry
+        self.assertLess(h.CODE_CACHE_BIG_ENTRY, 34352000)
+
+    def test_shim_switches_are_the_fixed_ones_only(self):
+        text = ('    set -- "$@" --disk-cache-size=536870912\n'
+                '        set -- "$@" "$(printf \'%s\' "$extra" | tr \'+\' \' \')"\n'
+                '    set -- "$@" --a=1 --b\n'
+                '# set -- "$@" --not-this\n')
+        self.assertEqual(h.shim_switches(text), ["--disk-cache-size=536870912", "--a=1", "--b"])
+        self.assertEqual(h.shim_switches(""), [])
+
 
 class SteamTrace(unittest.TestCase):
     def test_trace_switches_are_what_the_agent_accepts(self):

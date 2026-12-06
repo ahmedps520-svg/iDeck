@@ -18,6 +18,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -314,37 +315,54 @@ def parse_jit_info(text: str) -> dict:
 #     switch: with it on the browser's command line the trace still showed
 #     three scripts taking their code from the cache and sp.js compiled in
 #     full ("eager") with a 38 MB cache made for it.
-# Now: the size of Chromium's code cache. Steam's pages run with "compile
-# everything and cache it" (in Chromium 126 only the setting
-# kFullCodeWithoutHeatCheck gives an eager compile). sp.js is 16 MB of
-# JavaScript and its cache 37.9 MB, and at every start it is compiled in full
-# and the cache made again: nothing was ever taken from a cache for it.
-# Chromium's disk cache takes no entry larger than an eighth of its limit,
-# and the limit follows the free space of the disk (200 MB below 20 GB free,
-# 320 MB at most): 25 to 40 MB for one entry.
-#   CACHE_BIG   a limit of 1 GiB, so the entry fits: is it used at the next
-#               start, and is taking 38 MB of compiled code from the cache
-#               faster on an emulated CPU than compiling 16 MB?
-#   CACHE_NONE  a limit of one byte, so nothing is kept: every script is
-#               compiled in full at every start.
-# The order matters, each start leaves the cache to the next one.
-CACHE_BIG = "--disk-cache-size=1073741824"
-CACHE_NONE = "--disk-cache-size=1"
+#
+# Measured and better, now what steam-path/taskset always adds: a limit for
+# Chromium's disk caches that lets the compiled form of Steam's main script
+# in. Steam's pages run with "compile everything and cache it" (in Chromium
+# 126 only the setting kFullCodeWithoutHeatCheck gives an eager compile).
+# sp.js is 16 MB of JavaScript and its compiled form 34 MB. Chromium's disk
+# cache takes no entry larger than an eighth of its limit, and without a
+# switch the limit follows the free space of the disk: 200 MiB below
+# 19.5 GiB free, then 1% of it up to 320 MiB (net/disk_cache/cache_util.cc,
+# simple/simple_backend_impl.cc). So below about 26 GiB free, which is
+# CI's 24 GB disk and the iPad's, sp.js was compiled in full at every start
+# and its code thrown away.
+#   run 47708045298, --disk-cache-size=1073741824: the start that filled the
+#     cache 27.1 s, the ones after it 19.5 and 20.9 s, against 28.6 s before
+#     (cold 27.2 s; 33 to 35 s in earlier runs on machines as fast). The
+#     entry stays once it is in: the starts without the switch after that
+#     took 17.9 to 18.0 s, and --disk-cache-size=1 did not remove it either
+#     (17.9 and 19.4 s). QEMU looked up 645 to 687 million jumps for such a
+#     start; 934 to 1043 million in every start of the six runs before.
+# The first start of a run fills the cache, so every row here has it.
 LIGHT_AB = [
     ("base", "", False),
-    ("big", CACHE_BIG, False),          # compiles sp.js and keeps its cache
-    ("big-again", CACHE_BIG, False),    # should take it from the cache
-    ("big-third", CACHE_BIG, False),
-    ("cold-big", CACHE_BIG, True),
-    ("none", CACHE_NONE, False),        # empties the cache
-    ("none-again", CACHE_NONE, False),  # nothing cached
-    ("rewarm", "", False),              # fills the default cache again
     ("cold", "", True),
     ("base-again", "", False),
 ]
-# The typing test runs after these only: the cache does not take part in it,
-# it shows that the page still works.
-LIGHT_TYPED = {"base", "big-again", "base-again"}
+# The typing test runs after these only.
+LIGHT_TYPED = {"base", "base-again"}
+
+# The compiled form of sp.js is by far the largest entry of the code cache
+# (34 MB; the next one 4.8 MB), and it is there only if the limit let it in.
+CODE_CACHE_BIG_ENTRY = 16 << 20
+SHIM = Path(__file__).resolve().parent.parent / "guest/rootfs/usr/lib/ideck/steam-path/taskset"
+
+
+def shim_switches(text: str | None = None) -> list:
+    """The Chromium switches steam-path/taskset gives every steamwebhelper,
+    after Steam's own."""
+    if text is None:
+        try:
+            text = SHIM.read_text(encoding="utf-8")
+        except OSError:
+            return []
+    words: list = []
+    for ln in text.splitlines():
+        m = re.fullmatch(r'\s*set -- "\$@"((?: --[A-Za-z0-9=,._/:-]+)+)\s*', ln)
+        if m:
+            words += m.group(1).split()
+    return words
 
 # Kernel boot parameters that take work out of system calls, page faults and
 # page-table walks. Debian's kernel has all of this hardening on, and under
@@ -389,12 +407,11 @@ TRACE_TYPING = "toplevel,devtools.timeline,v8,input,latency,disabled-by-default-
 # so only the newest events are kept.
 TRACES = [
     ("start", TRACE_START, 100, False, ""),
-    ("none-emptied", "", 0, False, CACHE_NONE),
-    ("start-none", TRACE_START, 100, False, CACHE_NONE),
-    ("big-filled", "", 0, False, CACHE_BIG),
-    ("start-big", TRACE_START, 100, False, CACHE_BIG),
     # ("typing", TRACE_TYPING, 330, True, "") was read in run 47692708871:
     # Steam's sign-in page builds its QR code again for every typed letter.
+    # Run 47708045298 traced starts with --disk-cache-size=1 and =1073741824
+    # after timed ones with the same switch: sp.js came from the cache in
+    # both (1.0 s on a helper thread, then 1.5 s to run it).
 ]
 # What Chromium keeps for Steam's pages, listed after the shutdown: the code
 # cache is in there, one file per entry.
@@ -1139,7 +1156,9 @@ def main() -> int:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
                     got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
                     res["browser_switches"] = got
-                    res["switches_applied"] = all(w.replace("+", " ") in (got or "") for w in switches.split())
+                    # The row's own, and the ones the launcher always adds.
+                    res["switches_applied"] = all(w.replace("+", " ") in (got or "")
+                                                  for w in shim_switches() + switches.split())
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
@@ -1242,15 +1261,18 @@ def main() -> int:
                     shutil.move(str(packed), str(a.report / packed.name))
                     info["gz_bytes"] = (a.report / packed.name).stat().st_size
             log(f"trace-{name}", info, ok=bool(found))
-        if a.steam_trace:
+        if window_seen_at is not None:
             # What the last start left in Chromium's caches: an entry of the
-            # code cache is one file.
+            # code cache is one file. Without the compiled form of sp.js in
+            # it, every start compiles that script again.
             files = list_guest_tree([data, system], CACHE_DIR)
             (a.report / "steam-htmlcache-files.txt").write_text(
                 "".join(f"{size:>12}  {path}\n" for path, size in files))
+            code = [s for p, s in files if "Code Cache/js/" in p]
             report["htmlcache"] = {"files": len(files), "bytes": sum(s for _, s in files),
+                                   "code_cache_bytes": sum(code), "code_cache_largest": max(code, default=0),
                                    "largest": [{"path": p, "bytes": s} for p, s in files[:12]]}
-            log("steam-htmlcache", report["htmlcache"], ok=bool(files))
+            log("steam-htmlcache", report["htmlcache"], ok=max(code, default=0) >= CODE_CACHE_BIG_ENTRY)
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the

@@ -31,11 +31,20 @@ if [ "$#" -ge 2 ] && [ "${2##*/}" = steamwebhelper ]; then
             # swapchain (X11 WSI), which Venus and lavapipe both provide.
             unset LIBGL_KOPPER_DISABLE ;;
     esac
-    # Extra Chromium switches: ideck-steam-launch's own, or the ones a CI A/B
-    # run set (steam.configure "webhelper_args"). Words are separated by
-    # spaces; a "+" inside a word stands for a space, for a switch whose value
-    # is a list (--js-flags=--a+--b). They come after Steam's own switches,
-    # and Chromium uses the last of two equal ones.
+    # A limit of 512 MiB for each of Chromium's disk caches (pages, and
+    # compiled JavaScript). Without it the limit follows the free space of
+    # the disk, and one entry may be an eighth of the limit: with less than
+    # about 26 GiB free, less than the 34 MB of compiled code Chromium makes
+    # for Steam's main script (sp.js, 16 MB of JavaScript). That code was
+    # then thrown away and the script compiled in full at every start. With
+    # the entry kept, the sign-in window was up in 18 to 21 s instead of 27
+    # to 29 s (CI run 47708045298). Steam gives no limit of its own.
+    set -- "$@" --disk-cache-size=536870912
+    # Extra Chromium switches of a CI A/B run (steam.configure
+    # "webhelper_args"). Words are separated by spaces; a "+" inside a word
+    # stands for a space, for a switch whose value is a list
+    # (--js-flags=--a+--b). They come last, and Chromium uses the last of two
+    # equal ones: --disk-cache-size=0 is Chromium's own limit again.
     set -f
     for extra in ${IDECK_STEAM_WEBHELPER_ARGS:-}; do
         set -- "$@" "$(printf '%s' "$extra" | tr '+' ' ')"

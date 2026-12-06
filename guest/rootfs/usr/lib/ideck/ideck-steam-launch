@@ -22,8 +22,9 @@ IDECK_STEAM_SMALL=0
 IDECK_STEAM_PIN=0
 IDECK_STEAM_LIGHT_LIBRARY=1
 IDECK_STEAM_WEBHELPER_GL=
-# Extra Chromium switches for Steam's UI (see steam-path/taskset). None so
-# far: a CI A/B run sets them through steam.env to measure one.
+# Extra Chromium switches for Steam's UI, after the ones steam-path/taskset
+# always gives it. None here: a CI A/B run sets them through steam.env to
+# measure one.
 IDECK_STEAM_WEBHELPER_ARGS=
 if [ -r /var/lib/ideck/steam.env ]; then
     # shellcheck disable=SC1091
