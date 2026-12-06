@@ -183,7 +183,25 @@ JIT_KEYS = {
     "TB invalidate count": "tb_invalidate",
     "TLB full flushes": "tlb_full_flushes",
     "TLB partial flushes": "tlb_partial_flushes",
+    # iDeck's QEMU only (engine/qemu/0003): indirect branches looked up in the
+    # vCPUs' jump caches, those that had to go through the hash table, how
+    # often a whole cache was emptied, and flushes for a process switch.
+    "jmp cache lookups": "jmp_lookups",
+    "jmp cache misses": "jmp_misses",
+    "jmp cache flushes": "jmp_flushes",
+    "TLB ASID flushes": "asid_flushes",
 }
+
+
+def jit_delta(before: dict, after: dict) -> dict:
+    """What QEMU's counters (parse_jit_info) grew by between two readings,
+    with the share of jump cache lookups that missed."""
+    out = {k: after[k] - before[k] for k in ("jmp_lookups", "jmp_misses", "jmp_flushes", "asid_flushes",
+                                             "tb_invalidate", "tb_flush", "tlb_partial_flushes")
+           if isinstance(before.get(k), int) and isinstance(after.get(k), int)}
+    if out.get("jmp_lookups"):
+        out["jmp_miss_percent"] = round(100.0 * out.get("jmp_misses", 0) / out["jmp_lookups"], 2)
+    return out
 
 
 def steam_window_settled(previous_png_bytes: int, png_bytes: int) -> bool:
@@ -658,6 +676,12 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 return 0
 
+        def jit_counters() -> dict:
+            try:
+                return parse_jit_info((qmp.run("x-query-jit") or {}).get("human-readable-text", ""))
+            except Exception:  # noqa: BLE001
+                return {}
+
         def jit(label: str) -> dict:
             try:
                 text = (qmp.run("x-query-jit") or {}).get("human-readable-text", "")
@@ -790,10 +814,13 @@ def main() -> int:
                     res["cold"] = True
                     res["read_ahead_kb"] = cold_kb
                 io_before = disk_io()
+                jit_before = jit_counters()
                 perf_job = perf_start(f"start-{label}", 40) if profile else None
                 t_start = time.time()
                 agent.request("steam.start", timeout=120)
                 first_at, window_at = wait_for_window(label, t_start, 900) if blank else (None, None)
+                # What QEMU's jump caches did during the start.
+                res["jit"] = jit_delta(jit_before, jit_counters())
                 perf_finish(perf_job)
                 # What the start read from the disks, up to its window.
                 res["disk"] = disk_delta(io_before, disk_io())
@@ -887,6 +914,7 @@ def main() -> int:
                 for ev in qmp_click_events(*TYPING_FIELD, 1280, 720):
                     qmp.run("input-send-event", ev)
                 time.sleep(0.5)
+                jit_before = jit_counters()
                 perf_job = perf_start(f"typing-{label}", 16) if profile else None
 
                 def type_text() -> None:
@@ -910,6 +938,7 @@ def main() -> int:
                     res["while_typing"] = {"error": str(e)}
                 typer.join(120)
                 agent.wait_event("__none__", max(1, window - (time.time() - t1)))
+                res["jit"] = jit_delta(jit_before, jit_counters())
                 (c2, s2), t2 = used(), time.time()
                 res["cpu_s"] = typing_extra_cpu(c0, c1, c2, t1 - t0, t2 - t1)
                 res["cpu_s_total"] = round(sum(res["cpu_s"].values()), 1)

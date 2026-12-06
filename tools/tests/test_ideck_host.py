@@ -135,6 +135,23 @@ def core_kernel_cmdline() -> str:
     return "".join(re.findall(r'"([^"]*)"', body))
 
 
+class JitCounters(unittest.TestCase):
+    def test_jump_cache_counters_of_the_engine(self):
+        text = JIT_TEXT + ("jmp cache lookups   1000\njmp cache misses    250\n"
+                           "jmp cache flushes   7\nTLB ASID flushes    40\n")
+        got = h.parse_jit_info(text)
+        self.assertEqual((got["jmp_lookups"], got["jmp_misses"], got["jmp_flushes"], got["asid_flushes"]),
+                         (1000, 250, 7, 40))
+        later = dict(got, jmp_lookups=3000, jmp_misses=350, jmp_flushes=7, asid_flushes=100)
+        d = h.jit_delta(got, later)
+        self.assertEqual((d["jmp_lookups"], d["jmp_misses"], d["jmp_flushes"], d["asid_flushes"]), (2000, 100, 0, 60))
+        self.assertEqual(d["jmp_miss_percent"], 5.0)
+        # A QEMU without those counters (Ubuntu's): only what it prints.
+        plain = h.parse_jit_info(JIT_TEXT)
+        self.assertNotIn("jmp_lookups", h.jit_delta(plain, plain))
+        self.assertEqual(h.jit_delta({}, {}), {})
+
+
 class LightAb(unittest.TestCase):
     def test_switch_sets_are_what_the_agent_accepts(self):
         # guest/agent/steam_ui.cpp, valid_webhelper_args.

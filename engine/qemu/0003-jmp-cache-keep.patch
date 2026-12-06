@@ -1,0 +1,218 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 3fc76e6..2fba3c2 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -244,6 +244,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
+ 
+     hash = tb_jmp_cache_hash_func(pc);
+     jc = cpu->tb_jmp_cache;
++    cpu->tb_jmp_lookups++;
+ 
+     tb = qatomic_read(&jc->array[hash].tb);
+     if (likely(tb &&
+@@ -254,6 +255,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
+         goto hit;
+     }
+ 
++    cpu->tb_jmp_misses++;
+     tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
+     if (tb == NULL) {
+         return NULL;
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 357af92..19cfd1c 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -489,6 +489,7 @@ void tlb_flush_low_by_mmuidx(CPUState *cpu, uint16_t idxmap, unsigned bit)
+             }
+         }
+     }
++    cpu->tlb_low_flushes++;
+ }
+ 
+ void tlb_flush_by_mmuidx_all_cpus_synced(CPUState *src_cpu, uint16_t idxmap)
+diff --git a/accel/tcg/monitor.c b/accel/tcg/monitor.c
+index eeb38a4..fd0d552 100644
+--- a/accel/tcg/monitor.c
++++ b/accel/tcg/monitor.c
+@@ -16,6 +16,7 @@
+ #include "system/cpu-timers.h"
+ #include "system/tcg.h"
+ #include "tcg/tcg.h"
++#include "hw/core/cpu.h"
+ #include "internal-common.h"
+ #include "tb-context.h"
+ 
+@@ -195,6 +196,25 @@ static void dump_exec_info(GString *buf)
+     g_string_append_printf(buf, "TLB full flushes    %zu\n", flush_full);
+     g_string_append_printf(buf, "TLB partial flushes %zu\n", flush_part);
+     g_string_append_printf(buf, "TLB elided flushes  %zu\n", flush_elide);
++    {
++        /* iDeck: the jump caches of all CPUs together. */
++        uint64_t lookups = 0, misses = 0, flushes = 0, low = 0;
++        CPUState *cpu;
++
++        CPU_FOREACH(cpu) {
++            lookups += qatomic_read(&cpu->tb_jmp_lookups);
++            misses += qatomic_read(&cpu->tb_jmp_misses);
++            flushes += qatomic_read(&cpu->tb_jmp_flushes);
++            low += qatomic_read(&cpu->tlb_low_flushes);
++        }
++        g_string_append_printf(buf, "jmp cache lookups   %" PRIu64 "\n",
++                               lookups);
++        g_string_append_printf(buf, "jmp cache misses    %" PRIu64 "\n",
++                               misses);
++        g_string_append_printf(buf, "jmp cache flushes   %" PRIu64 "\n",
++                               flushes);
++        g_string_append_printf(buf, "TLB ASID flushes    %" PRIu64 "\n", low);
++    }
+     tcg_dump_info(buf);
+ }
+ 
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 6b9a290..eb8b44f 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -893,9 +893,23 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
+     CPUState *cpu;
+ 
+     if (tb_cflags(tb) & CF_PCREL) {
+-        /* A TB may be at any virtual address */
++        /*
++         * A TB may be at any virtual address, so its entries cannot be
++         * found: upstream empties the whole jump cache of every CPU.
++         * A guest JIT that rewrites its code (V8 in Steam's UI) does that
++         * about 70000 times in one start of Steam, and every indirect
++         * branch then goes through the hash table again.
++         *
++         * iDeck (x-jmp-cache-keep): the entries stay. One that names this
++         * TB can never be used again: tb_lookup() compares the TB's cflags,
++         * which have CF_INVALID from here on (set by the caller before
++         * this), with cflags that never have it. The TB's memory is only
++         * reused after tb_flush(), which empties every jump cache itself.
++         */
+         CPU_FOREACH(cpu) {
+-            tcg_flush_jmp_cache(cpu);
++            if (!cpu->tb_jmp_cache_keep) {
++                tcg_flush_jmp_cache(cpu);
++            }
+         }
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 27ce4f0..8b927a6 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -692,4 +692,5 @@ void tcg_flush_jmp_cache(CPUState *cpu)
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+         qatomic_set(&jc->array[i].tb, NULL);
+     }
++    qatomic_set(&cpu->tb_jmp_flushes, qatomic_read(&cpu->tb_jmp_flushes) + 1);
+ }
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 2be01bc..a1d7dba 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -505,6 +505,17 @@ struct CPUState {
+     MemoryRegion *memory;
+ 
+     struct CPUJumpCache *tb_jmp_cache;
++    /*
++     * iDeck: keep this CPU's jump cache when a translation is invalidated
++     * (see tb_jmp_cache_inval_tb), and what the cache did, for "info jit".
++     * The counters are statistics: each is written by its own CPU's
++     * thread, the flush counter by any thread, and read without locks.
++     */
++    bool tb_jmp_cache_keep;
++    uint64_t tb_jmp_lookups;
++    uint64_t tb_jmp_misses;
++    uint64_t tb_jmp_flushes;
++    uint64_t tlb_low_flushes;
+ 
+     GArray *gdb_regs;
+     int gdb_num_regs;
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index bf07eb5..8b72d42 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -1991,6 +1991,7 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+ #if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+     /* Use pc-relative instructions in system-mode */
+     tcg_cflags_set(cs, CF_PCREL);
++    cs->tb_jmp_cache_keep = cpu->jmp_cache_keep;
+ #endif
+ 
+     /* If we needed to query the host kernel for the CPU features
+@@ -2676,6 +2677,7 @@ static const Property arm_cpu_properties[] = {
+     DEFINE_PROP_BOOL("x-host-vfp", ARMCPU, host_vfp, false),
+     DEFINE_PROP_UINT64("x-host-vfp-debug", ARMCPU, host_vfp_debug, 0),
+     DEFINE_PROP_BOOL("x-asid-keep-global", ARMCPU, asid_keep_global, false),
++    DEFINE_PROP_BOOL("x-jmp-cache-keep", ARMCPU, jmp_cache_keep, false),
+     DEFINE_PROP_BOOL("backcompat-pauth-default-use-qarma5", ARMCPU,
+                       backcompat_pauth_default_use_qarma5, false),
+ };
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 88b8f6d..dcc0778 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -1043,6 +1043,12 @@ struct ArchCPU {
+      */
+     bool asid_keep_global;
+ 
++    /*
++     * QOM property x-jmp-cache-keep: do not empty the jump caches when a
++     * translation is invalidated (CPUState.tb_jmp_cache_keep).
++     */
++    bool jmp_cache_keep;
++
+     /* QOM property to indicate we should use the back-compat QARMA5 default */
+     bool backcompat_pauth_default_use_qarma5;
+ 
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 534cf0d..552caed 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -4333,6 +4333,23 @@ static void vmsa_tcr_el12_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     raw_write(env, ri, value);
+ }
+ 
++/*
++ * iDeck (x-asid-keep-global): true if @ri is the one of TTBR0_EL1 and
++ * TTBR1_EL1 whose ASID field the EL1&0 regime does not use. TCR_EL1.A1
++ * selects the register that defines the ASID; the field in the other one
++ * is ignored. Only the AArch64 system register encodings are recognised
++ * (not the AArch32 views or the EL12 aliases), so every other write still
++ * takes the flush.
++ */
++static bool ttbr_el1_asid_unused(CPUARMState *env, const ARMCPRegInfo *ri)
++{
++    if (ri->state != ARM_CP_STATE_AA64 || ri->opc0 != 3 || ri->opc1 != 0 ||
++        ri->crn != 2 || ri->crm != 0 || ri->opc2 > 1) {
++        return false;
++    }
++    return ri->opc2 != extract64(env->cp15.tcr_el[1], 22, 1);
++}
++
+ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                             uint64_t value)
+ {
+@@ -4341,8 +4358,18 @@ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+         extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
+         ARMCPU *cpu = env_archcpu(env);
+ 
+-        if (cpu->asid_keep_global && !env->tlb_high_ng &&
+-            arm_el_is_aa64(env, 1)) {
++        if (cpu->asid_keep_global && arm_el_is_aa64(env, 1) &&
++            ttbr_el1_asid_unused(env, ri)) {
++            /*
++             * iDeck: the current ASID does not change, so no TLB entry
++             * becomes stale. Linux sets TCR_EL1.A1 and writes TTBR0_EL1
++             * twice in every process switch (the reserved table, then the
++             * new one with a copy of the ASID) around the TTBR1_EL1 write
++             * that really changes the ASID: three flushes became one.
++             * A write to TCR_EL1 flushes everything (vmsa_tcr_el12_write).
++             */
++        } else if (cpu->asid_keep_global && !env->tlb_high_ng &&
++                   arm_el_is_aa64(env, 1)) {
+             /*
+              * iDeck: QEMU's TLB has no ASID, so an ASID change must drop
+              * every entry that belongs to an ASID: the non-global ones.

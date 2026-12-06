@@ -134,9 +134,10 @@ TEST("qemu: file-backed RAM and comma escaping") {
     }
     c.tlb_keep_global = true;
     CHECK(has_pair(build_qemu_args(c).argv, "-cpu",
-                   "max,pauth=off,sve=off,sme=off,x-host-vfp=on,x-asid-keep-global=on"));
+                   "max,pauth=off,sve=off,sme=off,x-host-vfp=on,x-asid-keep-global=on,x-jmp-cache-keep=on"));
     c.host_vfp = false;
-    CHECK(has_pair(build_qemu_args(c).argv, "-cpu", "max,pauth=off,sve=off,sme=off,x-asid-keep-global=on"));
+    CHECK(has_pair(build_qemu_args(c).argv, "-cpu",
+                   "max,pauth=off,sve=off,sme=off,x-asid-keep-global=on,x-jmp-cache-keep=on"));
     c.tlb_keep_global = false;
     c.cpu_model = "neoverse-n1";
     std::string cmdline = default_kernel_cmdline();
