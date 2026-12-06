@@ -1,10 +1,12 @@
 """Tests for the boot-test helpers in tools/ideck_host.py."""
+import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ideck_host as h  # noqa: E402
+import make_manifest  # noqa: E402
 
 # `info jit` as QEMU 8.2 prints it (accel/tcg dump_exec_info): note the
 # single space before the value on the longer keys.
@@ -126,6 +128,13 @@ class TypingCost(unittest.TestCase):
         self.assertEqual(h.typing_extra_cpu({"steam": 1.0}, {"steam": 2.0}, {"steam": 4.0}, 0.0, 10.0), {})
 
 
+def core_kernel_cmdline() -> str:
+    """default_kernel_cmdline() of core/src/qemu_args.cpp: its string literals joined."""
+    text = (Path(__file__).resolve().parents[2] / "core" / "src" / "qemu_args.cpp").read_text()
+    body = text.split("std::string default_kernel_cmdline() {", 1)[1].split("return", 1)[1].split(";", 1)[0]
+    return "".join(re.findall(r'"([^"]*)"', body))
+
+
 class LightAb(unittest.TestCase):
     def test_switch_sets_are_what_the_agent_accepts(self):
         # guest/agent/steam_ui.cpp, valid_webhelper_args.
@@ -133,9 +142,13 @@ class LightAb(unittest.TestCase):
         labels = [label for label, _, _ in h.LIGHT_AB]
         self.assertEqual(len(labels), len(set(labels)))
         # The control, twice, from a warm file cache.
-        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", False), ("", False)))
-        for label, switches, cold in h.LIGHT_AB:
-            self.assertIsInstance(cold, bool, label)
+        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", None), ("", None)))
+        # Linux's default read-ahead twice among the cold starts: their
+        # difference is the noise.
+        self.assertEqual([kb for _, _, kb in h.LIGHT_AB].count(128), 2)
+        for label, switches, cold_kb in h.LIGHT_AB:
+            # What the agent's disk.io accepts.
+            self.assertTrue(cold_kb is None or (isinstance(cold_kb, int) and 4 <= cold_kb <= 65536), label)
             self.assertLessEqual(len(switches), 512, label)
             for word in (switches.split(" ") if switches else []):
                 self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
@@ -152,13 +165,35 @@ class BootAb(unittest.TestCase):
         self.assertEqual([words for _, words in h.BOOT_AB].count([]), 2)
         self.assertEqual([words for _, words in h.BOOT_AB].count(h.LEAN_KERNEL), 2)
         allowed = set("abcdefghijklmnopqrstuvwxyz0123456789=._")
-        for word in h.LEAN_KERNEL + h.NO_MEMCG:
+        for word in h.LEAN_KERNEL:
             self.assertLessEqual(set(word), allowed, word)
-        self.assertEqual(len(set(h.LEAN_KERNEL + h.NO_MEMCG)), len(h.LEAN_KERNEL + h.NO_MEMCG))
-        # None of them is on the default command line already (core/src/qemu_args.cpp).
-        default = (Path(__file__).resolve().parents[2] / "core" / "src" / "qemu_args.cpp").read_text()
-        for word in h.LEAN_KERNEL + h.NO_MEMCG:
-            self.assertNotIn(word.split("=")[0] + "=", default.replace("ideck.mode=", ""), word)
+        self.assertEqual(len(set(h.LEAN_KERNEL)), len(h.LEAN_KERNEL))
+        # None of them is on the default command line already.
+        default = core_kernel_cmdline().split()
+        for word in h.LEAN_KERNEL:
+            self.assertNotIn(word.split("=")[0], [w.split("=")[0] for w in default], word)
+
+    def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
+        # core's default line is what CI boots; the manifest's is what the
+        # app boots. The app sets the console's verbosity itself.
+        def tuning(line: str) -> set:
+            return {w for w in line.split()
+                    if w.split("=")[0] not in ("quiet", "loglevel", "systemd.show_status", "rd.udev.log_level")}
+        self.assertEqual(tuning(core_kernel_cmdline()), tuning(make_manifest.KERNEL_CMDLINE))
+        for word in ("kpti=0", "mitigations=off", "psi=0", "arm64.nolva"):
+            self.assertIn(word, make_manifest.KERNEL_CMDLINE.split())
+
+    def test_disk_delta(self):
+        before = {"devices": {"vda": {"read_ahead_kb": 128, "reads": 100, "read_sectors": 4096, "read_ms": 50},
+                              "vdb": {"read_ahead_kb": 128, "reads": 10, "read_sectors": 0, "read_ms": 5}}}
+        after = {"devices": {"vda": {"read_ahead_kb": 128, "reads": 150, "read_sectors": 8192, "read_ms": 80},
+                             "vdb": {"read_ahead_kb": 128, "reads": 10, "read_sectors": 0, "read_ms": 5},
+                             "vdc": {"read_ahead_kb": 128, "reads": 1, "read_sectors": 8, "read_ms": 1}}}
+        self.assertEqual(h.disk_delta(before, after),
+                         {"vda": {"reads": 50, "read_mb": 2.0, "read_ms": 30},
+                          "vdb": {"reads": 0, "read_mb": 0.0, "read_ms": 0}})
+        self.assertEqual(h.disk_delta({}, after), {})
+        self.assertEqual(h.disk_delta(before, {"error": "unknown op"}), {})
 
     def test_steam_unit_starts_from_the_journal(self):
         journal = (

@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       steam_light_ab:
-        description: Boot test only - restart Steam warm and cold (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~15 min)
+        description: Boot test only - restart Steam warm, and cold once per disk read-ahead (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~20 min)
         type: boolean
         default: false
       steam_boot_ab:
@@ -108,11 +108,13 @@ jobs:
         run: |
           # The app's engine and CPU model, the default kernel command line,
           # and one more kernel parameter per boot; then the whole set
-          # (LEAN_KERNEL in tools/ideck_host.py). Only the benchmarks that go
-          # through the kernel run (ideck-bench --only kernel). "base" and
-          # "lean" run twice: their spread is the noise.
+          # (LEAN_KERNEL in tools/ideck_host.py: the candidates that are not
+          # default). Only the benchmarks that go through the kernel run
+          # (ideck-bench --only kernel). "base" and "lean" run twice: their
+          # spread is the noise.
           # Earlier A/Bs of this step: kpti (run 43218566550), CPU models and
-          # the engine options (run 45183440240).
+          # the engine options (run 45183440240), the parameters that became
+          # default in runtime 0.1.16 (run 47658279491).
           ENGINE=""
           if [ -n "${{ steps.qemu.outputs.qemu }}" ]; then
             ENGINE="--qemu ${{ steps.qemu.outputs.qemu }} --host-vfp --tlb-keep-global"
@@ -129,16 +131,13 @@ jobs:
           }
           mkdir -p out/boot-test
           LEAN="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import ideck_host as h; print(" ".join(h.LEAN_KERNEL))')"
-          NOMEMCG="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import ideck_host as h; print(" ".join(h.NO_MEMCG))')"
-          echo "lean: $LEAN; no memcg: $NOMEMCG"
+          echo "lean: $LEAN"
           variant 00-base
-          for w in $LEAN $NOMEMCG; do
+          for w in $LEAN; do
             variant "10-$(echo "$w" | tr -c 'a-z0-9\n' '-')" "$w"
           done
           # shellcheck disable=SC2086
           variant 20-lean $LEAN
-          # shellcheck disable=SC2086
-          variant 21-lean-nomemcg $LEAN $NOMEMCG
           variant 30-base-again
           # shellcheck disable=SC2086
           variant 31-lean-again $LEAN

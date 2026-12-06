@@ -62,6 +62,16 @@ ideck::Json static_info();
 // and two statfs calls, no walk through /proc.
 ideck::Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& now);
 
+// One whole virtual disk in /proc/diskstats.
+struct DiskIo {
+    std::string name;  // "vda"
+    uint64_t reads = 0, read_sectors = 0, read_ms = 0;
+    uint64_t writes = 0, written_sectors = 0, write_ms = 0;
+};
+// The virtio disks of /proc/diskstats text; partitions and other devices
+// (zram, loop) are left out.
+std::vector<DiskIo> parse_diskstats(const std::string& text);
+
 struct ProcStat {
     std::string comm;
     uint64_t ticks = 0;      // utime + stime, in clock ticks

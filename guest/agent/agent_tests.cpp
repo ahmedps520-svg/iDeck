@@ -82,6 +82,25 @@ TEST("agent: /proc/<pid>/stat and status parsing") {
     CHECK(!parse_proc_stat("1234 (truncated) S 1 2", st));
     CHECK(!parse_proc_stat("garbage", st));
 
+    // /proc/diskstats: whole virtio disks only.
+    auto disks = parse_diskstats(
+        " 254       0 vda 5123 811 402938 3712 950 1204 51234 880 0 2912 4592 0 0 0 0 0 0\n"
+        " 254      16 vdb 80 0 6200 41 12 3 240 9 0 60 50 0 0 0 0 0 0\n"
+        " 254      17 vdb1 70 0 6000 40 12 3 240 9 0 60 50\n"
+        " 253       0 zram0 300 0 2400 2 100 0 800 1 0 4 3\n"
+        "   7       0 loop0 0 0 0 0 0 0 0 0 0 0 0\n"
+        "short line\n");
+    CHECK_EQ(disks.size(), 2u);
+    CHECK_EQ(disks[0].name, std::string("vda"));
+    CHECK_EQ(disks[0].reads, 5123u);
+    CHECK_EQ(disks[0].read_sectors, 402938u);
+    CHECK_EQ(disks[0].read_ms, 3712u);
+    CHECK_EQ(disks[0].writes, 950u);
+    CHECK_EQ(disks[0].written_sectors, 51234u);
+    CHECK_EQ(disks[0].write_ms, 880u);
+    CHECK_EQ(disks[1].name, std::string("vdb"));
+    CHECK(parse_diskstats("").empty());
+
     std::string status = "Name:\tsteamwebhelper\nCpus_allowed:\t0c\nCpus_allowed_list:\t2-3\nThreads:\t40\n";
     CHECK_EQ(status_value(status, "Cpus_allowed_list"), std::string("2-3"));
     CHECK_EQ(status_value(status, "Cpus_allowed"), std::string("0c"));

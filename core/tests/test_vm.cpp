@@ -142,6 +142,7 @@ TEST("qemu: file-backed RAM and comma escaping") {
     std::string cmdline = default_kernel_cmdline();
     CHECK(cmdline.find(" kpti=0") != std::string::npos);
     CHECK(cmdline.find(" mitigations=off") != std::string::npos);
+    CHECK(cmdline.find(" randomize_kstack_offset=off psi=0 arm64.nolva cgroup_disable=memory ") != std::string::npos);
     // No balloon with file-backed RAM (Darwin cannot punch holes in it).
     CHECK(!has_pair(r.argv, "-device", "virtio-balloon-pci"));
     CHECK(has_pair(build_qemu_args(ios_config()).argv, "-device", "virtio-balloon-pci"));

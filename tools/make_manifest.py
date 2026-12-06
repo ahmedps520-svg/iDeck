@@ -56,6 +56,16 @@ def artifact(aid, role, src: Path, out: Path, base_url: str, sparse=False):
     }
 
 
+# What the app boots the kernel with (RuntimeController.kernelCmdline starts
+# from this line), so kernel parameters reach the iPad with a runtime update.
+# The same parameters as default_kernel_cmdline() in core/src/qemu_args.cpp,
+# which is what CI boots; tools/tests checks that the two agree.
+KERNEL_CMDLINE = ("root=/dev/vda rootfstype=ext4 rw console=ttyAMA0 loglevel=4 quiet "
+                  "systemd.show_status=auto transparent_hugepage=never mitigations=off nowatchdog kpti=0 "
+                  "randomize_kstack_offset=off psi=0 arm64.nolva cgroup_disable=memory "
+                  "ideck.mode=gaming")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
@@ -82,9 +92,7 @@ def main() -> int:
         "runtime_version": a.version,
         "channel": a.channel,
         "min_app_build": a.min_app_build,
-        "kernel_cmdline": "root=/dev/vda rootfstype=ext4 rw console=ttyAMA0 loglevel=4 quiet "
-                          "systemd.show_status=auto transparent_hugepage=never mitigations=off nowatchdog kpti=0 "
-                          "ideck.mode=gaming",
+        "kernel_cmdline": KERNEL_CMDLINE,
         "guest": guest,
         "defaults": {"cpu_model": "neoverse-n1", "cpus": 4},
         "artifacts": arts,

@@ -272,6 +272,27 @@ Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& no
     return j;
 }
 
+std::vector<DiskIo> parse_diskstats(const std::string& text) {
+    std::vector<DiskIo> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        unsigned major = 0, minor = 0;
+        uint64_t merged = 0;
+        DiskIo d;
+        if (!(ls >> major >> minor >> d.name >> d.reads >> merged >> d.read_sectors >> d.read_ms >> d.writes >>
+              merged >> d.written_sectors >> d.write_ms)) {
+            continue;
+        }
+        // "vda", not its partition "vda1".
+        if (d.name.size() < 3 || d.name.compare(0, 2, "vd") != 0) continue;
+        if (d.name.find_first_of("0123456789") != std::string::npos) continue;
+        out.push_back(std::move(d));
+    }
+    return out;
+}
+
 bool parse_proc_stat(const std::string& stat, ProcStat& out) {
     size_t open = stat.find('(');
     size_t close = stat.rfind(')');

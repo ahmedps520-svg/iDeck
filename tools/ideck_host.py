@@ -213,6 +213,20 @@ def settled_since(frames: list, hold_s: float = 5.0):
     return since if last_t - since >= hold_s else None
 
 
+def disk_delta(before: dict, after: dict) -> dict:
+    """What the virtual disks read between two "disk.io" answers of the
+    agent: read requests, MiB and the time the requests took, per disk."""
+    out = {}
+    for name, now in ((after or {}).get("devices") or {}).items():
+        then = ((before or {}).get("devices") or {}).get(name)
+        if not then:
+            continue
+        out[name] = {"reads": now["reads"] - then["reads"],
+                     "read_mb": round((now["read_sectors"] - then["read_sectors"]) * 512 / (1 << 20), 1),
+                     "read_ms": now["read_ms"] - then["read_ms"]}
+    return out
+
+
 def steam_service_starts(journal: str) -> list:
     """Seconds since boot of every start of ideck-steam.service, from journal
     lines like "[  254.221645] ideck systemd[1]: Started ideck-steam.service - ..."."""
@@ -259,36 +273,46 @@ def parse_jit_info(text: str) -> dict:
 #     --disable-smooth-scrolling;
 #   run 47564480517: --js-flags=--no-maglev+--no-turbofan (5 of 150 typed
 #     letters on screen).
+# Third field: None for a start from a warm file cache; a number for a start
+# with nothing of Steam in memory (every first start after the iPad boots
+# Linux is like that), with the virtual disks reading ahead by that many KiB.
+# 128 is Linux's default. A read request costs emulated kernel work whatever
+# its size, and the data itself is read by the host at full speed.
+# Run 47658279491 (read-ahead 128): 34.6 s cold against 28.4 s warm.
 LIGHT_AB = [
-    ("base", "", False),
-    # The same start with nothing of Steam in memory: what reading it from
-    # the disk adds. Every first start after the iPad boots Linux is cold.
-    ("cold", "", True),
-    ("base-again", "", False),
+    ("base", "", None),
+    ("cold-128", "", 128),
+    ("cold-512", "", 512),
+    ("cold-2048", "", 2048),
+    ("cold-8192", "", 8192),
+    ("cold-128-again", "", 128),
+    ("base-again", "", None),
 ]
 
-# Kernel boot parameters that take work out of every system call, page fault
-# and page-table walk. Debian's kernel has all of this on (its config sets
-# AUDIT, RANDOMIZE_KSTACK_OFFSET_DEFAULT, INIT_ON_ALLOC_DEFAULT_ON,
-# HARDENED_USERCOPY, PSI, AppArmor as default LSM and ARM64_VA_BITS_52), and
-# under emulation all of it is emulated code:
-#   audit=0                      no audit record kept for each system call
-#                                (journald turns auditing on at boot)
-#   randomize_kstack_offset=off  no random number drawn for each system call
-#   init_on_alloc=0              kernel objects not zeroed when allocated
-#   hardened_usercopy=off        no bounds check on each user/kernel copy
-#   psi=0                        no stall accounting on each scheduler switch
-#   apparmor=0                   no AppArmor hook on each file and socket call
-#   arm64.nolva                  48-bit addresses: four page-table levels
-#                                instead of five on QEMU's "max" CPU (LPA2)
-# The VM runs one user's Linux and nothing else: these are hardening for
-# shared machines. Measured one at a time by --bench-only boots (runtime.yml,
-# kernel_ab) and together by whole Steam starts (--steam-boot-ab).
-LEAN_KERNEL = ["audit=0", "randomize_kstack_offset=off", "init_on_alloc=0", "hardened_usercopy=off",
-               "psi=0", "apparmor=0", "arm64.nolva"]
-# No memory accounting per cgroup on each page fault. systemd runs without
-# the memory controller; kept apart because it changes more than a check.
-NO_MEMCG = ["cgroup_disable=memory"]
+# Kernel boot parameters that take work out of system calls, page faults and
+# page-table walks. Debian's kernel has all of this hardening on, and under
+# emulation it is emulated code. The VM runs one user's Linux and nothing
+# else. Measured one at a time by --bench-only boots (runtime.yml, kernel_ab)
+# and together by whole Steam starts (--steam-boot-ab).
+#
+# Run 47658279491, against two boots of the default line. Now default
+# (core/src/qemu_args.cpp, tools/make_manifest.py):
+#   randomize_kstack_offset=off  a system call 1548-1588 ns, was 1756-1805
+#   psi=0                        waking a thread on another CPU 23.0-24.1 us,
+#                                was 25.5-27.8
+#   arm64.nolva                  48-bit addresses, four page-table levels
+#                                instead of five on QEMU's "max" CPU: memory
+#                                latency 157-163 ns, was 159-171
+#   cgroup_disable=memory        a page fault 7.5-8.1 us, was 8.4-8.5
+# Steam's own start did not change with them (32-36 s either way) and the
+# CPU for the typing test was within its noise.
+# Not adopted: apparmor=0 (the kernel then starts SELinux in AppArmor's
+# place; nothing got cheaper). Still candidates, with nothing gained in that
+# run:
+#   audit=0                no audit records (journald turns auditing on)
+#   init_on_alloc=0        kernel objects not zeroed when allocated
+#   hardened_usercopy=off  no bounds check on each user/kernel copy
+LEAN_KERNEL = ["audit=0", "init_on_alloc=0", "hardened_usercopy=off"]
 
 # --steam-boot-ab: label and extra kernel parameters, one boot of the same
 # disks each. "base" and "lean" run twice: the difference between the two
@@ -296,7 +320,6 @@ NO_MEMCG = ["cgroup_disable=memory"]
 BOOT_AB = [
     ("base", []),
     ("lean", LEAN_KERNEL),
-    ("lean-nomemcg", LEAN_KERNEL + NO_MEMCG),
     ("base-again", []),
     ("lean-again", LEAN_KERNEL),
 ]
@@ -694,8 +717,16 @@ def main() -> int:
             report["steam_ui"] = ui
             jit("after-ui")
 
+        def disk_io(args: dict | None = None) -> dict:
+            """The agent's disk counters and read-ahead; {} from an agent
+            without that operation (runtimes before 0.1.16)."""
+            try:
+                return agent.request("disk.io", args, timeout=30)
+            except Exception:  # noqa: BLE001
+                return {}
+
         def wait_for_window(label: str, t_start: float, limit_s: float):
-            """Screenshots about every 3 s until Steam's sign-in window is up.
+            """Screenshots about once a second until Steam's sign-in window is up.
             Returns the times of the first drawn frame and of the settled
             window (None if not seen).
 
@@ -718,7 +749,9 @@ def main() -> int:
                 window_at = settled_since(frames)
                 if window_at is not None:
                     break
-                agent.wait_event("__none__", 2)
+                # Up to run 47658279491 this waited 2 s: starts came out in
+                # steps of 3 s (32.3 or 35.3 s for the same thing).
+                agent.wait_event("__none__", 0.5)
             return first_at, window_at
 
         # A/B of Steam launch options: stop Steam, start it with each set and
@@ -726,11 +759,13 @@ def main() -> int:
         # ~4 KB as PNG, the sign-in window ~34 KB), then sample processes and
         # CPU. --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
         # kept versus iDeck's override.
-        def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False) -> dict:
+        def restart_timing(label: str, options: dict, cold_kb=None, profile: bool = False) -> dict:
             """Stops Steam, starts it with these options and times its window
-            from the start request. cold: Linux's file cache is emptied in
-            between, so Steam is read from the disk again. profile: QEMU is
-            sampled on the host during the start (--perf)."""
+            from the start request. cold_kb: the disks' read-ahead is set to
+            that many KiB and Linux's file cache is emptied in between, so
+            Steam is read from the disk again; only the start is measured
+            then. profile: QEMU is sampled on the host during the start
+            (--perf)."""
             res: dict = dict(options)
             try:
                 agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui,
@@ -749,14 +784,19 @@ def main() -> int:
                         break
                     agent.wait_event("__none__", 2)
                 res["stop_s"] = round(time.time() - t_stop, 1)
-                if cold:
+                if cold_kb is not None:
+                    disk_io({"read_ahead_kb": cold_kb})
                     agent.request("mem.drop_caches", timeout=120)
                     res["cold"] = True
+                    res["read_ahead_kb"] = cold_kb
+                io_before = disk_io()
                 perf_job = perf_start(f"start-{label}", 40) if profile else None
                 t_start = time.time()
                 agent.request("steam.start", timeout=120)
                 first_at, window_at = wait_for_window(label, t_start, 900) if blank else (None, None)
                 perf_finish(perf_job)
+                # What the start read from the disks, up to its window.
+                res["disk"] = disk_delta(io_before, disk_io())
                 res["first_frame_s"] = round(first_at - t_start, 1) if first_at else None
                 res["window_s"] = round(window_at - t_start, 1) if window_at else None
                 if window_at:
@@ -774,9 +814,10 @@ def main() -> int:
                                 break
                     # cpu_s in the top is CPU time since each process
                     # started: with top_at_s, what this start cost.
-                    res["top_at_s"] = round(time.time() - t_start, 1)
-                    res["top"] = top(f"ab-{label}")
-                    res["cpu_60s"] = cpu_average(60)
+                    if cold_kb is None:
+                        res["top_at_s"] = round(time.time() - t_start, 1)
+                        res["top"] = top(f"ab-{label}")
+                        res["cpu_60s"] = cpu_average(60)
             except Exception as e:  # noqa: BLE001
                 res["error"] = str(e)
             try:
@@ -898,8 +939,14 @@ def main() -> int:
             # steam-path/taskset. "base" runs first and last: the difference
             # between those two is the noise of this measurement.
             ab: dict = {}
-            for label, switches, cold in LIGHT_AB:
-                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold=cold)
+            # The read-ahead the runtime ships with (a udev rule) is put back
+            # after the cold starts.
+            shipped_kb = next(iter((disk_io().get("devices") or {}).values()), {}).get("read_ahead_kb")
+            report["read_ahead_kb"] = shipped_kb
+            for label, switches, cold_kb in LIGHT_AB:
+                if cold_kb is None and shipped_kb:
+                    disk_io({"read_ahead_kb": shipped_kb})
+                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold_kb=cold_kb)
                 try:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
                     got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
@@ -908,12 +955,12 @@ def main() -> int:
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
-                if res.get("window_s") is not None:
+                if res.get("window_s") is not None and cold_kb is None:
                     res["typing"] = typing_cost(label)
                 ab[label] = res
             report["light_ab"] = ab
             log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                                "still_drawn", "cold", "error")},
+                                                                "still_drawn", "read_ahead_kb", "disk", "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
             if a.perf:

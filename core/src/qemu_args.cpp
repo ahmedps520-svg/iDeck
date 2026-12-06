@@ -47,9 +47,17 @@ std::string default_kernel_cmdline() {
     // mitigations=off is consulted (Linux 6.12 unmap_kernel_at_el0), and
     // every user/kernel switch then changes the ASID, which QEMU handles
     // with a full soft-TLB flush.
+    // From runtime 0.1.16, four more that take emulated work out of kernel
+    // paths (measured one per boot, runtime.yml run 47658279491):
+    // randomize_kstack_offset=off (a system call 12% cheaper), psi=0 (waking
+    // a thread on another CPU 10% cheaper), arm64.nolva (48-bit addresses:
+    // four page-table levels instead of five on "max") and
+    // cgroup_disable=memory (a page fault 5-10% cheaper).
+    // tools/make_manifest.py carries the same parameters to the iPad.
     return "root=/dev/vda rootfstype=ext4 rw console=ttyAMA0 loglevel=4 "
            "systemd.show_status=auto rd.udev.log_level=3 quiet "
-           "transparent_hugepage=never mitigations=off nowatchdog kpti=0 ideck.mode=gaming";
+           "transparent_hugepage=never mitigations=off nowatchdog kpti=0 "
+           "randomize_kstack_offset=off psi=0 arm64.nolva cgroup_disable=memory ideck.mode=gaming";
 }
 
 QemuArgsResult build_qemu_args(const VmConfig& c) {
