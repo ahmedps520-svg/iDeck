@@ -94,11 +94,19 @@ jobs:
             --kernel out/Image --busybox /usr/bin/busybox \
             --bin build/core/ideck-fpcheck-aarch64-linux-musl:ideck-fpcheck \
             --bin build/core/ideck-bench-aarch64-linux-musl:ideck-bench \
-            --cpu "$GUEST_CPU,x-host-vfp=on,x-asid-keep-global=on,x-jmp-cache-keep=on,x-jmp-cache-asid=on" --out out/vfp-asid
+            --cpu "$GUEST_CPU,x-host-vfp=on,x-asid-keep-global=on" --out out/vfp-asid
+      - name: Guest with the jump cache options as well (not the app's default)
+        run: |
+          python engine/run_guest_tests.py \
+            --qemu "${{ steps.qemu.outputs.qemu }}" \
+            --kernel out/Image --busybox /usr/bin/busybox \
+            --bin build/core/ideck-fpcheck-aarch64-linux-musl:ideck-fpcheck \
+            --bin build/core/ideck-bench-aarch64-linux-musl:ideck-bench \
+            --cpu "$GUEST_CPU,x-host-vfp=on,x-asid-keep-global=on,x-jmp-cache-keep=on,x-jmp-cache-asid=on" --out out/vfp-asid-jmp
       - name: Compare with hardware
         run: |
           python engine/compare.py --native out/native --off out/vfp-off --on out/vfp-on \
-            --also vfp-asid:out/vfp-asid \
+            --also vfp-asid:out/vfp-asid --also vfp-asid-jmp:out/vfp-asid-jmp \
             --strict-flags --md "$GITHUB_STEP_SUMMARY"
       - name: Dump differences
         if: always() && inputs.fpdump != ''
@@ -118,6 +126,7 @@ jobs:
             out/vfp-off
             out/vfp-on
             out/vfp-asid
+            out/vfp-asid-jmp
             !out/**/test-initramfs.cpio.gz
       - uses: actions/upload-artifact@v4
         with:

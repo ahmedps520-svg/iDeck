@@ -184,6 +184,89 @@ installs Steam, starts its interface and runs the benchmark and `fpcheck`
 ([TEST_RESULTS](TEST_RESULTS.md)). **Settings › Advanced › Fast process switching**
 turns it off, and the same guard as native floating point applies.
 
+## Branch targets: the jump cache (measured in CI, not switched on)
+
+**The problem.** After a branch to a computed address (a return, a call through
+a pointer), translated code asks QEMU for the translation of the target. QEMU
+looks in the vCPU's jump cache, 4,096 entries indexed by the address, and on a
+miss in the hash table of all translations.
+- About half of the vCPU threads' time is QEMU's own code, not translated guest
+  code (host profile with `perf` while Steam runs, run 47667470059: 42% in
+  translated code and 49% in QEMU while Steam starts, 44% and 49% while text is
+  typed into its sign-in form).
+- The largest parts of that half are this lookup (`helper_lookup_tb_ptr`, 13.9%
+  of all samples during the start and 9.1% while typing) and the hash table
+  behind it (`qht_lookup_custom`, 7.4% and 13.7%).
+- Stock QEMU empties jump caches often: the whole cache of every vCPU when one
+  translation is invalidated, and the user half at every process switch.
+
+**What the patches do.**
+- `engine/qemu/0003-jmp-cache-keep.patch`:
+  - Counters in the monitor's `info jit`: lookups, misses, whole-cache flushes,
+    and flushes for a process switch. The boot test reads them around each
+    Steam start and each typing test.
+  - With `x-asid-keep-global=on`, a write to the translation table register
+    whose ASID field is not in use no longer flushes. Linux writes such
+    registers three times in every process switch; three flushes became one.
+    This is part of **Fast process switching** from the next app build on.
+  - `x-jmp-cache-keep=on`: the caches stay when a translation is invalidated.
+    An entry for an invalidated translation cannot be used: the lookup
+    compares the translation's flags, and an invalidated one never matches.
+- `engine/qemu/0004-jmp-cache-spaces.patch`, `x-jmp-cache-asid=on` (needs
+  `x-asid-keep-global=on`): each vCPU has 16 jump caches, one per process
+  (ASID), and the least recently used one is given to a new process. A process
+  switch selects the cache of the next process instead of emptying the user
+  half. When the guest invalidates a page, the page leaves all 16 caches; a
+  large range, or anything the patch does not follow, empties all of them.
+
+**Results in CI** (4 vCPUs, software-drawn Steam UI; each row adds to
+`x-host-vfp=on,x-asid-keep-global=on`):
+
+| Options | Whole-cache flushes per Steam restart | Misses, Steam restart | Misses, typing |
+|---|---:|---:|---:|
+| none (run 47667470059) | 101,480 to 172,416 | 8.6 to 9.1% | 16.5 to 16.7% |
+| `x-jmp-cache-keep` (run 47667453709) | 564 to 568 | 8.4 to 8.5% | 16.5 to 16.7% |
+| and `x-jmp-cache-asid` (run 47674005137) | | 8.0 to 8.2% | 13.9 to 14.3% |
+| the same with 16,384 entries per cache (run 47674008655) | | 5.6 to 5.8% | 9.6 to 9.9% |
+
+One cache of 16,384 entries without `x-jmp-cache-asid` missed 14.1 and 14.6%
+while typing (run 47674008655).
+
+Times, with `x-jmp-cache-asid` on and off in boots of the same disks on one
+machine, each twice (the two runs differ in machine, so compare within a run):
+
+| Run | `x-jmp-cache-asid` | Steam's start to its window | CPU for typing 150 letters |
+|---|---|---|---|
+| 47674005137 (4,096 entries) | on | 61.5 and 61.7 s | 34.1 and 32.6 s |
+| | off | 61.8 and 59.9 s | 34.3 and 39.6 s |
+| 47674008655 (16,384 entries) | on | 33.0 and 32.9 s | 21.8 and 22.6 s |
+| | off | 33.2 and 31.9 s | 26.4 and 22.7 s |
+
+- **Fewer misses, and no time gained that this test can show.** The start is the
+  same. The typing figures with the option are not above those without it, but
+  the two runs of one setting differ by more than the settings do.
+- `x-jmp-cache-keep` by itself (two CI runs of one commit, on different
+  machines): window after 54.7 and 50.2 s with it, 56.4 and 54.8 s without;
+  typing 39.7 and 39.9 against 40.6 and 39.8 CPU-seconds.
+- `ctx_switch` with all options: 26.2 µs against 93.0 µs for stock QEMU on the
+  same machine (`engine.yml` run 47673952907), 0.28 of stock. With 0002 alone it
+  was 0.29.
+- All guests pass `fpcheck` equal to hardware, and Steam started and drew the
+  typed text in every boot of these runs.
+
+**So neither option is on in the app.** A sixth fewer misses is worth about 2% of
+QEMU's time while typing, less than the test resolves, and the iPad has not yet
+run the two engine options it already has. The patches stay in the engine:
+`engine.yml` tests them as a fourth guest, and the boot test takes them as extra
+`-cpu` properties (`engine_debug`, or `BOOT_AB` in `tools/ideck_host.py`).
+16,384 entries are one line in the patch (`TB_JMP_CACHE_BITS 14`) and 4 MiB per
+vCPU instead of 1 MiB; not adopted.
+
+**What still costs.** Per Steam restart the guest invalidates about 300,000
+single pages (each then leaves all 16 caches) and 2,700 ranges that empty every
+cache. Refilling the user half of the TLB after each switch is 8 to 9% of QEMU's
+time while typing; keeping it would need a TLB per process as well.
+
 ## Two layers of translation for x86
 
 x86-64 games run in FEX inside the guest. FEX translates x86 to ARM64 code, and

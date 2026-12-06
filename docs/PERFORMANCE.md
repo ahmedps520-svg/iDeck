@@ -198,6 +198,7 @@ Run 45356882414: 4 vCPUs, software-drawn UI, engine options on, Steam at its sig
 
 - All of Linux together: 7.7 to 8.9% of the 4 vCPUs.
 - Minimising the window did not lower it: 10.8% while away, 8.8 and 9.0% while visible. At the sign-in window the idle work is not drawing.
+- From runtime 0.1.16 the agent walks through `/proc` once per round instead of twice while nothing is asked of it. CI could not show the difference: 1.4 to 2.4% of a vCPU before (run 47658279491) and 2.4 to 3.2% after (run 47665554506), on a machine where Steam's own idle figures were about twice as high. The `top` that measures it is part of the figure.
 - The sign-in window came 60.5 s after a restart. By then QEMU had thrown away 129,810 of 893,319 translated blocks (`tb_invalidate`): V8 rewrites the machine code it generates, and each rewrite costs the translations of that page.
 
 ## Chromium and V8 switches for Steam's UI: none is faster (CI, 2026-12-04)
@@ -301,7 +302,7 @@ The boot test restarts Steam with everything still in Linux's file cache. The fi
 | 47665554506 (a slower machine) | 53.2 and 53.2 s | 61.0 and 62.5 s |
 
 - **A first start costs 6 to 9 s more here.** It reads 464 MiB in 5,969 requests (98 MiB from the system disk, 366 MiB from the data disk with Steam on it).
-- **Reading is not the only cost.** QEMU keeps a translation for the memory page the code was in. Once the file cache is emptied, the same code comes back in other pages and is translated again: the counter of discarded translations went from 106,320 to 3,241,558 over the five such starts of run 47665554506.
+- **Reading is not the only cost.** QEMU keeps a translation for the memory page the code was in. Once the file cache is emptied, the same code comes back in other pages and is translated again. Run 47667453709 counted the translations QEMU discarded per start: 27,691 to 42,825 in three warm restarts, and 56,565, 1,009,673, 698,425, 653,051 and 303,138 in the five cold ones.
 
 **A larger read-ahead does not help** (run 47665554506; Linux reads ahead 128 KiB by default):
 
@@ -313,6 +314,22 @@ The boot test restarts Steam with everything still in Linux's file cache. The fi
 | 8,192 KiB | 60.9 s | 2,917 | 816 MiB |
 
 Fewer and larger requests, more data read that Steam never asked for, and no start outside the two default runs. The read-ahead stays at Linux's default, and the test keeps one cold start.
+
+## Where QEMU's own time goes, and its jump cache: no time gained (CI, 2026-12-06)
+
+A host profile of QEMU (`perf`, run 47667470059) while Steam restarts and while 150 letters are typed into its sign-in form:
+
+| Share of all samples | Steam restart | Typing |
+|---|---|---|
+| Translated guest code | 42% | 44% |
+| QEMU's own code on the vCPU threads | 49% | 49% |
+| of that: finding the translation a computed branch goes to (`helper_lookup_tb_ptr`) | 13.9% | 9.1% |
+| of that: the hash table behind it (`qht_lookup_custom`) | 7.4% | 13.7% |
+
+- **Half of the CPU is not the guest's code.** The largest single cost is the lookup after every return and every call through a pointer, and the hash table it falls back to when the vCPU's jump cache misses.
+- Two engine patches (0003 and 0004) lower the misses: from 16.5–16.7% of lookups to 13.9–14.3% while typing, and to 9.6–9.9% with caches four times the size.
+- **Steam did not get faster by it.** Booted on one machine with the per-process caches on and off, twice each: window after 61.5 and 61.7 s against 61.8 and 59.9 s; typing 34.1 and 32.6 against 34.3 and 39.6 CPU-seconds (run 47674005137). With the larger caches: 33.0 and 32.9 s against 33.2 and 31.9 s; 21.8 and 22.6 against 26.4 and 22.7 CPU-seconds (run 47674008655).
+- The app does not switch them on. The tables and what the patches do are in [CPU_ENGINE](CPU_ENGINE.md#branch-targets-the-jump-cache-measured-in-ci-not-switched-on).
 
 ## Logged on the iPad from build 34
 

@@ -341,13 +341,17 @@ LIGHT_AB = [
 # that separate CI runs cannot give (their machines differ by a factor of
 # two). Each set runs twice: the difference between the two runs of one set
 # is the noise of this measurement.
-# Now: iDeck's QEMU with a jump cache per process (engine/qemu/0004, on by
-# default) against the same QEMU without.
+# Now: iDeck's QEMU with a jump cache per process (engine/qemu/0004, which
+# also keeps the caches when a translation is invalidated, 0003) against
+# the same QEMU without. Measured in runs 47674005137 and 47674008655: the
+# miss rate of the jump cache while typing fell from 16.8% to 14.1%, the
+# time to Steam's window and the CPU for the typing test did not move
+# beyond the two runs of one set. So the app does not switch it on.
 BOOT_AB = [
     ("base", [], ""),
-    ("no-jmp-asid", [], "x-jmp-cache-asid=off"),
+    ("jmp-asid", [], "x-jmp-cache-asid=on"),
     ("base-again", [], ""),
-    ("no-jmp-asid-again", [], "x-jmp-cache-asid=off"),
+    ("jmp-asid-again", [], "x-jmp-cache-asid=on"),
 ]
 
 

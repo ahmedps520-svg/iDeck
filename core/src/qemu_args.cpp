@@ -122,7 +122,7 @@ QemuArgsResult build_qemu_args(const VmConfig& c) {
         cpu += ",pauth=off,sve=off";
     }
     if (c.host_vfp) cpu += ",x-host-vfp=on";
-    if (c.tlb_keep_global) cpu += ",x-asid-keep-global=on,x-jmp-cache-keep=on,x-jmp-cache-asid=on";
+    if (c.tlb_keep_global) cpu += ",x-asid-keep-global=on";
     add({"-cpu", cpu});
     add({"-smp", "cpus=" + std::to_string(c.cpus) + ",sockets=1,cores=" + std::to_string(c.cpus) +
                      ",threads=1"});

@@ -37,13 +37,14 @@ struct VmConfig {
     // Only a QEMU built with engine/qemu/*.patch has the property; any
     // other QEMU refuses to start with it.
     bool host_vfp = false;
-    // Keep what QEMU has already looked up where upstream throws it away:
-    // the guest kernel's (global) TLB entries when a process switch changes
-    // the ASID ("x-asid-keep-global=on", engine/qemu/0002), the jump caches
-    // when a translation is invalidated ("x-jmp-cache-keep=on",
-    // engine/qemu/0003), and each process's jump cache while another
-    // process runs ("x-jmp-cache-asid=on", engine/qemu/0004). Same caveat
-    // as host_vfp.
+    // Keep the guest kernel's (global) TLB entries when a process switch
+    // changes the ASID ("x-asid-keep-global=on", engine/qemu/0002). Same
+    // caveat as host_vfp.
+    // The jump cache options of engine/qemu/0003 and 0004
+    // ("x-jmp-cache-keep", "x-jmp-cache-asid") are not switched on here:
+    // in CI they lowered the jump cache's miss rate and no time that was
+    // measured (docs/CPU_ENGINE.md). CI passes them as extra -cpu
+    // properties.
     bool tlb_keep_global = false;
     bool multithread_tcg = true;
     // JIT obtained through a debugger on TXM devices maps code through a

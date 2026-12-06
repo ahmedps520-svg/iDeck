@@ -64,7 +64,8 @@ The sideload job rebuilds QEMU from UTM's source with `engine/qemu/*.patch`
 in place of the QEMU framework in UTM's sysroot. Everything else in the sysroot
 stays UTM's prebuilt binary.
 
-- The patches (`0001-host-vfp`, `0002-asid-keep-global`) apply in order to
+- The patches (`0001-host-vfp`, `0002-asid-keep-global`, `0003-jmp-cache-keep`,
+  `0004-jmp-cache-spaces`) apply in order to
   `utmapp/qemu` tag `v10.0.12-utm` with UTM's `patches/qemu-10.0.12-utm.patch`
   applied.
 - `engine/hostvfp_spec.py --table … --cases bench/fpcheck_cases.h` regenerates

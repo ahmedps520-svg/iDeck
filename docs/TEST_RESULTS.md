@@ -766,6 +766,35 @@ Not verified:
 - Anything on the iPad. Build 46 has not been started there, so the engine
   options and the cache size are still unmeasured on the device.
 
+### CI, 2026-12-06: kernel parameters, cold starts and QEMU's jump cache
+
+Candidates for runtime 0.1.16 and for the engine. Nothing here ran on an iPad.
+4 vCPUs, software-drawn Steam UI, engine options on, 1 GiB TCG cache. The
+machines CI hands out differed by a factor of two (Linux up in 14.9 to 22.5 s),
+so times compare only within one run.
+
+| Run | Commit | What | Result |
+|---|---|---|---|
+| `runtime.yml` 47658279491 | 851ccba | kernel parameters, one per boot; a Steam start with an empty file cache | four parameters adopted; cold start 34.6 s, warm 28.4 s |
+| `runtime.yml` 47665554506 | 46161dd | boot with the four parameters; disk read-ahead 128 to 8,192 KiB | Steam ran (`cgroup: Disabling memory control group subsystem` in the kernel log); no read-ahead was faster |
+| `engine.yml` 47666545553 | 994c36a | engine patch 0003 | 189 patterns equal to hardware; `ctx_switch` 26.5 µs |
+| `runtime.yml` 47667453709 and 47667470059 | 994c36a | `x-jmp-cache-keep` on and off | whole-cache flushes per Steam restart 564–568 against 101,480–172,416; misses and times the same |
+| `engine.yml` 47673952907 | fc91952 | engine patch 0004 | 189 patterns equal to hardware; `ctx_switch` 26.2 µs, stock QEMU 93.0 µs |
+| `runtime.yml` 47674005137 | fc91952 | `x-jmp-cache-asid` on and off, two boots each | misses while typing 13.9–14.3% against 16.7–16.9%; times within the spread of a pair |
+| `runtime.yml` 47674008655 | 9b21093 (a branch, deleted since) | the same with 16,384 entries per cache | 9.8–9.9% against 14.1–14.6%; times within the spread of a pair |
+
+- The numbers are in [PERFORMANCE](PERFORMANCE.md#four-more-kernel-parameters-ci-2026-12-06-runtime-0116)
+  and [CPU_ENGINE](CPU_ENGINE.md#branch-targets-the-jump-cache-measured-in-ci-not-switched-on).
+- **Adopted:** `randomize_kstack_offset=off psi=0 arm64.nolva
+  cgroup_disable=memory` on the kernel command line. They make single kernel
+  operations cheaper in the benchmark; Steam's start did not change with them.
+- **Not adopted:** a larger read-ahead, `audit=0`, `init_on_alloc=0`,
+  `hardened_usercopy=off`, `apparmor=0`, and both jump cache options (fewer
+  misses, no time gained).
+- Steam came up and the typed text was drawn in every boot and restart of
+  these runs. Provisioning ends as "failed" as in every CI run (no GPU, no
+  sound device).
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
