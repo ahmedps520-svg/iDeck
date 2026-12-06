@@ -795,6 +795,45 @@ so times compare only within one run.
   these runs. Provisioning ends as "failed" as in every CI run (no GPU, no
   sound device).
 
+### Linux runtime 0.1.16: published (run 47681427756, 2026-12-06)
+
+Commit 08acab6. Release `runtime-0.1.16`; `runtime-latest/manifest.json` names
+0.1.16. The app installs it from Runtime › Check for Runtime Update; no new app
+build is needed for it.
+
+What is new in the image:
+- Four more kernel parameters: `randomize_kstack_offset=off psi=0 arm64.nolva
+  cgroup_disable=memory`. The published manifest's `kernel_cmdline` has them,
+  so the iPad boots with them.
+- The agent walks through `/proc` once per round while idle, and reports disk
+  reads and writes (`disk.io`).
+
+Boot test (4 vCPUs, software-drawn Steam UI, 1 GiB TCG cache; QEMU with engine
+patches 0001 to 0004 and the options the app sets, `x-host-vfp=on` and
+`x-asid-keep-global=on`):
+- Linux up in 21.1 s (one of the slower CI machines). Steam installed itself
+  and showed its window 539.0 s after the boot.
+- The guest's own command line has the four parameters, and the kernel log
+  has `cgroup: Disabling memory control group subsystem`.
+- `fpcheck`: 189 patterns and 90,000 mixed sequences equal to hardware.
+- Steam restarts: window after 53.2 and 54.7 s with a warm file cache, 65.6 s
+  with an empty one. Typing 150 letters: 38.9 and 38.6 CPU-seconds, text drawn
+  both times.
+- Provisioning ends as "failed" as in every CI run (14 of 17 self-test checks:
+  no GPU, no sound device).
+- Same commit: `engine.yml` run 47681380378 (four guests, the fourth with the
+  jump cache options, all equal to hardware) and `ci.yml` run 47681380411
+  passed. On this PC: core 37 tests, agent 7, `tools/tests` 38, engine 16,
+  guest Python 45.
+
+Not verified:
+- Anything on the iPad. Build 46 has not been started there, and runtime
+  0.1.15 and 0.1.16 have not been installed there. The engine options, the
+  cache size, the kernel parameters and Steam's light settings are all
+  unmeasured on the device.
+- Whether the four kernel parameters change anything a person notices: in CI
+  they made single kernel operations cheaper and left Steam's start as it was.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
