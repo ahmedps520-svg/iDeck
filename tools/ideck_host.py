@@ -335,13 +335,41 @@ def parse_jit_info(text: str) -> dict:
 #     (17.9 and 19.4 s). QEMU looked up 645 to 687 million jumps for such a
 #     start; 934 to 1043 million in every start of the six runs before.
 # The first start of a run fills the cache, so every row here has it.
+#
+# Now: with the script taken from the cache, what is left of a start is
+# Steam's JavaScript running (about 4 of 8.7 s of the page's main thread),
+# and typing is JavaScript too. Three V8 settings that change how it runs
+# (flags of V8 12.6, src/flags/flag-definitions.h):
+#   --no-flush-bytecode   V8 drops the bytecode of functions that did not
+#                         run for six garbage collections and compiles them
+#                         again from the source when they are called. Steam's
+#                         pages got all of it compiled on purpose.
+#   --always-sparkplug    machine code from the baseline compiler for every
+#                         function at once, instead of the interpreter until
+#                         a function has run a few times. An interpreter is
+#                         one computed jump per instruction, the most
+#                         expensive thing there is for QEMU.
+#   --invocation-count-for-maglev=100   the first optimizing compiler after
+#                         100 calls of a function instead of 400.
+# V8 takes nothing from a code cache made with other flags, so each set has
+# a start that fills the cache ("-fill") before the one that is measured.
+V8_KEEP = "--js-flags=--no-flush-bytecode"
+V8_BASELINE = "--js-flags=--always-sparkplug"
+V8_MAGLEV = "--js-flags=--invocation-count-for-maglev=100"
 LIGHT_AB = [
     ("base", "", False),
+    ("keep-fill", V8_KEEP, False),
+    ("keep", V8_KEEP, False),
+    ("baseline-fill", V8_BASELINE, False),
+    ("baseline", V8_BASELINE, False),
+    ("maglev-fill", V8_MAGLEV, False),
+    ("maglev", V8_MAGLEV, False),
+    ("base-fill", "", False),
     ("cold", "", True),
     ("base-again", "", False),
 ]
 # The typing test runs after these only.
-LIGHT_TYPED = {"base", "base-again"}
+LIGHT_TYPED = {"base", "keep", "baseline", "maglev", "base-again"}
 
 # The compiled form of sp.js is by far the largest entry of the code cache
 # (34 MB; the next one 4.8 MB), and it is there only if the limit let it in.
