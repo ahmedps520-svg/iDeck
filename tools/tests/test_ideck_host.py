@@ -182,8 +182,8 @@ class SteamTrace(unittest.TestCase):
         # turns it into a space.
         allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:-")
         files = set()
-        for name, categories, seconds, ring in (h.TRACE_START, h.TRACE_TYPING):
-            switches = h.trace_switches(name, categories, seconds, ring)
+        for name, categories, seconds, ring, more in h.TRACES:
+            switches = h.trace_switches(name, categories, seconds, ring, more)
             self.assertLessEqual(len(switches), 512, name)
             words = switches.split(" ")
             for word in words:
@@ -191,10 +191,11 @@ class SteamTrace(unittest.TestCase):
                 self.assertLessEqual(set(word), allowed, (name, word))
             self.assertIn(f"--trace-startup-duration={seconds}", words)
             self.assertEqual("--trace-startup-record-mode=record-continuously" in words, ring)
+            self.assertEqual(more in words, bool(more), name)
             files.add(h.TRACE_FILE.format(name=name))
         # One file per trace, where the web helper's user may write and
         # where dump_guest_file looks.
-        self.assertEqual(len(files), 2)
+        self.assertEqual(len(files), len(h.TRACES))
         self.assertTrue(all(f.startswith("/home/deck/") for f in files))
 
 

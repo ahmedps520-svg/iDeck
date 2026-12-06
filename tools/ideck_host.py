@@ -309,8 +309,17 @@ def parse_jit_info(text: str) -> dict:
 #     virtual disks did not help: 63.9 s with 512 KiB, 65.5 s with 2048,
 #     60.9 s with 8192 (half the requests, up to 816 MiB read). Linux's
 #     default of 128 KiB stays.
+# Now: Chromium's code cache. The trace of run 47692708871 showed the page's
+# main thread preparing JavaScript for 21 of the 47 s of a start: sp.js
+# compiled in full (10.4 s) and a 38 MB cache written for it (3.1 s), and
+# three more scripts loading cached code at about 1 s per MiB. Without the
+# cache V8 compiles a function when it is first called.
+V8_NO_CACHE = "--v8-cache-options=none"
 LIGHT_AB = [
     ("base", "", False),
+    ("v8-no-cache", V8_NO_CACHE, False),
+    ("v8-no-cache-again", V8_NO_CACHE, False),
+    ("cold-v8-no-cache", V8_NO_CACHE, True),
     ("cold", "", True),
     ("base-again", "", False),
 ]
@@ -340,20 +349,29 @@ LIGHT_AB = [
 # "devtools.timeline" what the Performance panel of the developer tools
 # shows, and the v8.cpu_profiler samples name the JavaScript functions.
 TRACE_FILE = "/home/deck/ideck-trace-{name}.json"
-TRACE_START = ("start", "toplevel,devtools.timeline,loading,disabled-by-default-v8.cpu_profiler", 150, False)
-# The typing test begins about 130 s after the window is up (CPU samples and
-# an idle period come first), so this one keeps the newest events in a ring.
-TRACE_TYPING = ("typing", "toplevel,devtools.timeline,v8,input,latency,disabled-by-default-v8.cpu_profiler", 330, True)
+TRACE_START = "toplevel,devtools.timeline,loading,disabled-by-default-v8.cpu_profiler"
+TRACE_TYPING = "toplevel,devtools.timeline,v8,input,latency,disabled-by-default-v8.cpu_profiler"
+# Name, categories, seconds, ring, and more switches for the web helper.
+# ring: the typing test is traced. It begins about 130 s after the window is
+# up (CPU samples and an idle period come first), so only the newest events
+# are kept. Two starts in a row show what repeats at every start.
+TRACES = [
+    ("start", TRACE_START, 110, False, ""),
+    ("start-again", TRACE_START, 110, False, ""),
+    ("start-v8-no-cache", TRACE_START, 110, False, V8_NO_CACHE),
+    # ("typing", TRACE_TYPING, 330, True, "") was read in run 47692708871:
+    # Steam's sign-in page builds its QR code again for every typed letter.
+]
 
 
-def trace_switches(name: str, categories: str, seconds: int, ring: bool) -> str:
+def trace_switches(name: str, categories: str, seconds: int, ring: bool, more: str = "") -> str:
     """Switches that make steamwebhelper trace itself from its start for
     `seconds` and write the result as JSON."""
     words = [f"--trace-startup={categories}", f"--trace-startup-file={TRACE_FILE.format(name=name)}",
              f"--trace-startup-duration={seconds}", "--trace-startup-format=json"]
     if ring:
         words.append("--trace-startup-record-mode=record-continuously")
-    return " ".join(words)
+    return " ".join(words + ([more] if more else []))
 
 
 def dump_guest_file(images: list, guest_path: str, out: Path) -> str:
@@ -1053,8 +1071,9 @@ def main() -> int:
         traced: list = []
         if a.steam_trace and window_seen_at is not None:
             report["trace"] = {}
-            for name, categories, seconds, ring in (TRACE_START, TRACE_TYPING):
-                res = restart_timing(f"trace-{name}", {"webhelper_args": trace_switches(name, categories, seconds, ring)})
+            for name, categories, seconds, ring, more in TRACES:
+                res = restart_timing(f"trace-{name}",
+                                     {"webhelper_args": trace_switches(name, categories, seconds, ring, more)})
                 if ring and res.get("window_s") is not None:
                     res["typing"] = typing_cost(f"trace-{name}")
                     # Seconds after Steam's start at which the last key went in.
