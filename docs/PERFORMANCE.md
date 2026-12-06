@@ -253,6 +253,67 @@ Run 47438014152 (4 vCPUs, software-drawn UI, engine options on). `steam-path/tas
 
 No switch became a default.
 
+## Four more kernel parameters (CI, 2026-12-06, runtime 0.1.16)
+
+Run 47658279491 (commit 851ccba; 4 vCPUs, engine options on). The boot test booted the same image once per parameter with only `ideck-bench` running, then with several together. One boot per row unless two values are shown.
+
+| Added to the kernel command line | syscall | page_fault | wake_other_cpu | mem_latency |
+|---|---|---|---|---|
+| nothing | 1,756 and 1,805 ns | 8,547 and 8,417 ns | 27.8 and 25.5 µs | 166 and 169 ns |
+| `randomize_kstack_offset=off` | **1,548** | 8,669 | 25.9 | 170 |
+| `psi=0` | 1,738 | 8,412 | **23.5** | 167 |
+| `cgroup_disable=memory` | 1,792 | **8,051** | 27.4 | 171 |
+| `arm64.nolva` | 1,759 | 8,481 | 26.6 | 163 |
+| `audit=0` | 1,795 | 8,488 | 26.8 | 169 |
+| `init_on_alloc=0` | 1,747 | 8,795 | 27.2 | 165 |
+| `hardened_usercopy=off` | 1,785 | 8,340 | 27.4 | 160 |
+| `apparmor=0` | 1,831 | 9,099 | 26.8 | 159 |
+| all of these but `cgroup_disable=memory` | 1,584 and 1,588 | 8,153 and 8,436 | 23.0 and 24.0 | 162 and 159 |
+| all eight | 1,538 | **7,544** | 24.1 | 157 |
+
+- **`randomize_kstack_offset=off`: a system call is 12% cheaper.** The kernel otherwise moves its stack by a random amount on every system call. Like the mitigations that are already off, this is a protection of the guest kernel against the guest's own programs.
+- **`psi=0`: waking a thread on another CPU is about 10% cheaper.** Pressure accounting runs at every sleep and wake-up, and nothing in the runtime reads it.
+- **`cgroup_disable=memory`: a page fault is 5 to 10% cheaper.** No unit in the runtime sets a memory limit.
+- **`arm64.nolva`** gives programs 48-bit instead of 52-bit addresses, so every page table walk in QEMU has four levels instead of five. The benchmark shows little: 157 to 163 ns per random load with it, 159 to 171 ns without.
+- **`audit=0`, `init_on_alloc=0`, `hardened_usercopy=off`:** nothing outside the spread of the two unchanged boots. Not used.
+- **`apparmor=0` removes nothing:** the kernel then starts SELinux in AppArmor's place (`LSM: initializing lsm=…,selinux,…`). Not used.
+
+**Steam as a whole did not change.** Whole boots with Steam, same run:
+
+| Kernel command line | Steam start to sign-in window | Typing 150 letters: extra CPU | Of that, in the kernel |
+|---|---|---|---|
+| as before | 35.3 and 32.3 s | 24.3 and 26.6 s | 5.0 and 3.8 s |
+| seven parameters (all but `cgroup_disable=memory`) | 35.6 and 35.4 s | 22.5 and 21.9 s | 3.7 and 3.5 s |
+| all eight | 32.9 s | 25.0 s | 4.1 s |
+
+- The screen was looked at every 3 s in this run, so the window times come in steps, and both steps occur on both sides.
+- About 15% of the CPU time of typing is spent in the kernel. A kernel that is 10% cheaper per call moves the total by 1 to 2%, which is less than two equal runs differ.
+
+**Default from runtime 0.1.16:** `randomize_kstack_offset=off psi=0 arm64.nolva cgroup_disable=memory`. The words are in the runtime's manifest, so the iPad gets them with the runtime update, without a new app build. `core/src/qemu_args.cpp` (what CI boots) and `tools/make_manifest.py` (what the iPad boots) hold the same list, and a test compares them.
+
+## Steam's first start after a boot, and disk read-ahead: no gain (CI, 2026-12-06)
+
+The boot test restarts Steam with everything still in Linux's file cache. The first start after the iPad boots Linux has nothing in memory, so the test now also empties the file cache once and starts Steam again (`cold` in `light_ab`). The time is from the start request to the settled sign-in window.
+
+| Run | Warm restart | Start with an empty file cache |
+|---|---|---|
+| 47658279491 | 28.4 and 28.4 s | 34.6 s |
+| 47665554506 (a slower machine) | 53.2 and 53.2 s | 61.0 and 62.5 s |
+
+- **A first start costs 6 to 9 s more here.** It reads 464 MiB in 5,969 requests (98 MiB from the system disk, 366 MiB from the data disk with Steam on it).
+- **Reading is not the only cost.** QEMU keeps a translation for the memory page the code was in. Once the file cache is emptied, the same code comes back in other pages and is translated again: the counter of discarded translations went from 106,320 to 3,241,558 over the five such starts of run 47665554506.
+
+**A larger read-ahead does not help** (run 47665554506; Linux reads ahead 128 KiB by default):
+
+| Read-ahead on both virtual disks | Window | Read requests | Read |
+|---|---|---|---|
+| 128 KiB (default) | 61.0 and 62.5 s | 5,969 and 5,988 | 464 MiB |
+| 512 KiB | 63.9 s | 3,482 | 565 MiB |
+| 2,048 KiB | 65.5 s | 2,871 | 682 MiB |
+| 8,192 KiB | 60.9 s | 2,917 | 816 MiB |
+
+Fewer and larger requests, more data read that Steam never asked for, and no start outside the two default runs. The read-ahead stays at Linux's default, and the test keeps one cold start.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

@@ -138,13 +138,20 @@ def core_kernel_cmdline() -> str:
 class JitCounters(unittest.TestCase):
     def test_jump_cache_counters_of_the_engine(self):
         text = JIT_TEXT + ("jmp cache lookups   1000\njmp cache misses    250\n"
-                           "jmp cache flushes   7\nTLB ASID flushes    40\n")
+                           "jmp cache flushes   7\nTLB ASID flushes    40\n"
+                           "jmp space switches  38\njmp space evictions 3\n"
+                           "jmp page clears     500\njmp range clears    2\n")
         got = h.parse_jit_info(text)
         self.assertEqual((got["jmp_lookups"], got["jmp_misses"], got["jmp_flushes"], got["asid_flushes"]),
                          (1000, 250, 7, 40))
-        later = dict(got, jmp_lookups=3000, jmp_misses=350, jmp_flushes=7, asid_flushes=100)
+        self.assertEqual((got["jmp_space_switches"], got["jmp_space_evictions"], got["jmp_page_clears"],
+                          got["jmp_range_clears"]), (38, 3, 500, 2))
+        later = dict(got, jmp_lookups=3000, jmp_misses=350, jmp_flushes=7, asid_flushes=100, jmp_space_switches=98,
+                     jmp_page_clears=520)
         d = h.jit_delta(got, later)
         self.assertEqual((d["jmp_lookups"], d["jmp_misses"], d["jmp_flushes"], d["asid_flushes"]), (2000, 100, 0, 60))
+        self.assertEqual((d["jmp_space_switches"], d["jmp_space_evictions"], d["jmp_page_clears"],
+                          d["jmp_range_clears"]), (60, 0, 20, 0))
         self.assertEqual(d["jmp_miss_percent"], 5.0)
         # A QEMU without those counters (Ubuntu's): only what it prints.
         plain = h.parse_jit_info(JIT_TEXT)
@@ -158,14 +165,11 @@ class LightAb(unittest.TestCase):
         allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:+-")
         labels = [label for label, _, _ in h.LIGHT_AB]
         self.assertEqual(len(labels), len(set(labels)))
-        # The control, twice, from a warm file cache.
-        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", None), ("", None)))
-        # Linux's default read-ahead twice among the cold starts: their
-        # difference is the noise.
-        self.assertEqual([kb for _, _, kb in h.LIGHT_AB].count(128), 2)
-        for label, switches, cold_kb in h.LIGHT_AB:
-            # What the agent's disk.io accepts.
-            self.assertTrue(cold_kb is None or (isinstance(cold_kb, int) and 4 <= cold_kb <= 65536), label)
+        # The control, twice, from a warm file cache: their difference is
+        # the noise.
+        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", False), ("", False)))
+        for label, switches, cold in h.LIGHT_AB:
+            self.assertIsInstance(cold, bool, label)
             self.assertLessEqual(len(switches), 512, label)
             for word in (switches.split(" ") if switches else []):
                 self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
@@ -173,22 +177,26 @@ class LightAb(unittest.TestCase):
 
 
 class BootAb(unittest.TestCase):
-    def test_kernel_parameter_sets(self):
-        labels = [label for label, _ in h.BOOT_AB]
+    def test_boot_sets(self):
+        labels = [label for label, _, _ in h.BOOT_AB]
         self.assertEqual(len(labels), len(set(labels)))
-        # The default command line first, and every set that is compared
-        # with it twice.
-        self.assertEqual(h.BOOT_AB[0], ("base", []))
-        self.assertEqual([words for _, words in h.BOOT_AB].count([]), 2)
-        self.assertEqual([words for _, words in h.BOOT_AB].count(h.LEAN_KERNEL), 2)
+        # The defaults first, and every set twice: what is compared, and
+        # the noise of the comparison.
+        self.assertEqual(h.BOOT_AB[0], ("base", [], ""))
+        sets = [(tuple(words), cpu) for _, words, cpu in h.BOOT_AB]
+        for one in set(sets):
+            self.assertEqual(sets.count(one), 2, one)
+        self.assertGreater(len(set(sets)), 1)
         allowed = set("abcdefghijklmnopqrstuvwxyz0123456789=._")
-        for word in h.LEAN_KERNEL:
-            self.assertLessEqual(set(word), allowed, word)
-        self.assertEqual(len(set(h.LEAN_KERNEL)), len(h.LEAN_KERNEL))
-        # None of them is on the default command line already.
         default = core_kernel_cmdline().split()
-        for word in h.LEAN_KERNEL:
-            self.assertNotIn(word.split("=")[0], [w.split("=")[0] for w in default], word)
+        for label, words, cpu in h.BOOT_AB:
+            for word in words:
+                self.assertLessEqual(set(word), allowed, word)
+                # Not on the default command line already.
+                self.assertNotIn(word.split("=")[0], [w.split("=")[0] for w in default], word)
+            # -cpu properties of iDeck's QEMU, "name=value" joined by commas.
+            for prop in (cpu.split(",") if cpu else []):
+                self.assertRegex(prop, r"^x-[a-z-]+=(on|off|[0-9]+)$", label)
 
     def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
         # core's default line is what CI boots; the manifest's is what the
@@ -201,11 +209,11 @@ class BootAb(unittest.TestCase):
             self.assertIn(word, make_manifest.KERNEL_CMDLINE.split())
 
     def test_disk_delta(self):
-        before = {"devices": {"vda": {"read_ahead_kb": 128, "reads": 100, "read_sectors": 4096, "read_ms": 50},
-                              "vdb": {"read_ahead_kb": 128, "reads": 10, "read_sectors": 0, "read_ms": 5}}}
-        after = {"devices": {"vda": {"read_ahead_kb": 128, "reads": 150, "read_sectors": 8192, "read_ms": 80},
-                             "vdb": {"read_ahead_kb": 128, "reads": 10, "read_sectors": 0, "read_ms": 5},
-                             "vdc": {"read_ahead_kb": 128, "reads": 1, "read_sectors": 8, "read_ms": 1}}}
+        before = {"devices": {"vda": {"reads": 100, "read_sectors": 4096, "read_ms": 50},
+                              "vdb": {"reads": 10, "read_sectors": 0, "read_ms": 5}}}
+        after = {"devices": {"vda": {"reads": 150, "read_sectors": 8192, "read_ms": 80},
+                             "vdb": {"reads": 10, "read_sectors": 0, "read_ms": 5},
+                             "vdc": {"reads": 1, "read_sectors": 8, "read_ms": 1}}}
         self.assertEqual(h.disk_delta(before, after),
                          {"vda": {"reads": 50, "read_mb": 2.0, "read_ms": 30},
                           "vdb": {"reads": 0, "read_mb": 0.0, "read_ms": 0}})

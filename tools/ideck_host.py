@@ -190,6 +190,13 @@ JIT_KEYS = {
     "jmp cache misses": "jmp_misses",
     "jmp cache flushes": "jmp_flushes",
     "TLB ASID flushes": "asid_flushes",
+    # engine/qemu/0004, a jump cache per process: switches to another
+    # process's cache, caches taken from a process for a new one, and
+    # invalidations of one page or of a range that emptied every cache.
+    "jmp space switches": "jmp_space_switches",
+    "jmp space evictions": "jmp_space_evictions",
+    "jmp page clears": "jmp_page_clears",
+    "jmp range clears": "jmp_range_clears",
 }
 
 
@@ -197,7 +204,8 @@ def jit_delta(before: dict, after: dict) -> dict:
     """What QEMU's counters (parse_jit_info) grew by between two readings,
     with the share of jump cache lookups that missed."""
     out = {k: after[k] - before[k] for k in ("jmp_lookups", "jmp_misses", "jmp_flushes", "asid_flushes",
-                                             "tb_invalidate", "tb_flush", "tlb_partial_flushes")
+                                             "jmp_space_switches", "jmp_space_evictions", "jmp_page_clears",
+                                             "jmp_range_clears", "tb_invalidate", "tb_flush", "tlb_partial_flushes")
            if isinstance(before.get(k), int) and isinstance(after.get(k), int)}
     if out.get("jmp_lookups"):
         out["jmp_miss_percent"] = round(100.0 * out.get("jmp_misses", 0) / out["jmp_lookups"], 2)
@@ -291,20 +299,20 @@ def parse_jit_info(text: str) -> dict:
 #     --disable-smooth-scrolling;
 #   run 47564480517: --js-flags=--no-maglev+--no-turbofan (5 of 150 typed
 #     letters on screen).
-# Third field: None for a start from a warm file cache; a number for a start
-# with nothing of Steam in memory (every first start after the iPad boots
-# Linux is like that), with the virtual disks reading ahead by that many KiB.
-# 128 is Linux's default. A read request costs emulated kernel work whatever
-# its size, and the data itself is read by the host at full speed.
-# Run 47658279491 (read-ahead 128): 34.6 s cold against 28.4 s warm.
+# Third field: True for a start with nothing of Steam in memory, which is
+# what every first start after the iPad boots Linux is like. Linux's file
+# cache is emptied first; QEMU then also translates Steam's code again,
+# because a translation belongs to the memory page the code was in.
+#   run 47658279491: 34.6 s cold against 28.4 s warm;
+#   run 47665554506 (a slower machine): 61.0 and 62.5 s cold against 53.2 s
+#     warm, reading 464 MiB in 5969 requests. A larger read-ahead on the
+#     virtual disks did not help: 63.9 s with 512 KiB, 65.5 s with 2048,
+#     60.9 s with 8192 (half the requests, up to 816 MiB read). Linux's
+#     default of 128 KiB stays.
 LIGHT_AB = [
-    ("base", "", None),
-    ("cold-128", "", 128),
-    ("cold-512", "", 512),
-    ("cold-2048", "", 2048),
-    ("cold-8192", "", 8192),
-    ("cold-128-again", "", 128),
-    ("base-again", "", None),
+    ("base", "", False),
+    ("cold", "", True),
+    ("base-again", "", False),
 ]
 
 # Kernel boot parameters that take work out of system calls, page faults and
@@ -324,22 +332,22 @@ LIGHT_AB = [
 #   cgroup_disable=memory        a page fault 7.5-8.1 us, was 8.4-8.5
 # Steam's own start did not change with them (32-36 s either way) and the
 # CPU for the typing test was within its noise.
-# Not adopted: apparmor=0 (the kernel then starts SELinux in AppArmor's
-# place; nothing got cheaper). Still candidates, with nothing gained in that
-# run:
-#   audit=0                no audit records (journald turns auditing on)
-#   init_on_alloc=0        kernel objects not zeroed when allocated
-#   hardened_usercopy=off  no bounds check on each user/kernel copy
-LEAN_KERNEL = ["audit=0", "init_on_alloc=0", "hardened_usercopy=off"]
-
-# --steam-boot-ab: label and extra kernel parameters, one boot of the same
-# disks each. "base" and "lean" run twice: the difference between the two
-# runs of one set is the noise of this measurement.
+# Not adopted, nothing got cheaper in that run: apparmor=0 (the kernel then
+# starts SELinux in AppArmor's place), audit=0, init_on_alloc=0,
+# hardened_usercopy=off.
+#
+# --steam-boot-ab: label, extra kernel parameters and extra -cpu properties,
+# one boot of the same disks each. This is the comparison on one machine
+# that separate CI runs cannot give (their machines differ by a factor of
+# two). Each set runs twice: the difference between the two runs of one set
+# is the noise of this measurement.
+# Now: iDeck's QEMU with a jump cache per process (engine/qemu/0004, on by
+# default) against the same QEMU without.
 BOOT_AB = [
-    ("base", []),
-    ("lean", LEAN_KERNEL),
-    ("base-again", []),
-    ("lean-again", LEAN_KERNEL),
+    ("base", [], ""),
+    ("no-jmp-asid", [], "x-jmp-cache-asid=off"),
+    ("base-again", [], ""),
+    ("no-jmp-asid-again", [], "x-jmp-cache-asid=off"),
 ]
 
 
@@ -456,7 +464,7 @@ def main() -> int:
                     help="restart Steam with its UI on the GPU through Zink and check that the window draws")
     ap.add_argument("--steam-boot-ab", action="store_true",
                     help="after the test, boot the same disks once per entry of BOOT_AB (extra kernel "
-                         "parameters) and time Steam's window and the typing test")
+                         "parameters or -cpu properties) and time Steam's window and the typing test")
     ap.add_argument("--bench-group", default="", choices=["", "kernel"],
                     help="with --bench-only: run only this group of benchmarks (ideck-bench --only)")
     ap.add_argument("--no-fpcheck", action="store_true",
@@ -741,11 +749,11 @@ def main() -> int:
             report["steam_ui"] = ui
             jit("after-ui")
 
-        def disk_io(args: dict | None = None) -> dict:
-            """The agent's disk counters and read-ahead; {} from an agent
-            without that operation (runtimes before 0.1.16)."""
+        def disk_io() -> dict:
+            """The agent's disk counters; {} from an agent without that
+            operation (runtimes before 0.1.16)."""
             try:
-                return agent.request("disk.io", args, timeout=30)
+                return agent.request("disk.io", timeout=30)
             except Exception:  # noqa: BLE001
                 return {}
 
@@ -783,13 +791,12 @@ def main() -> int:
         # ~4 KB as PNG, the sign-in window ~34 KB), then sample processes and
         # CPU. --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
         # kept versus iDeck's override.
-        def restart_timing(label: str, options: dict, cold_kb=None, profile: bool = False) -> dict:
+        def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False) -> dict:
             """Stops Steam, starts it with these options and times its window
-            from the start request. cold_kb: the disks' read-ahead is set to
-            that many KiB and Linux's file cache is emptied in between, so
-            Steam is read from the disk again; only the start is measured
-            then. profile: QEMU is sampled on the host during the start
-            (--perf)."""
+            from the start request. cold: Linux's file cache is emptied in
+            between, so Steam is read from the disk again; only the start is
+            measured then. profile: QEMU is sampled on the host during the
+            start (--perf)."""
             res: dict = dict(options)
             try:
                 agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui,
@@ -808,11 +815,9 @@ def main() -> int:
                         break
                     agent.wait_event("__none__", 2)
                 res["stop_s"] = round(time.time() - t_stop, 1)
-                if cold_kb is not None:
-                    disk_io({"read_ahead_kb": cold_kb})
+                if cold:
                     agent.request("mem.drop_caches", timeout=120)
                     res["cold"] = True
-                    res["read_ahead_kb"] = cold_kb
                 io_before = disk_io()
                 jit_before = jit_counters()
                 perf_job = perf_start(f"start-{label}", 40) if profile else None
@@ -841,7 +846,7 @@ def main() -> int:
                                 break
                     # cpu_s in the top is CPU time since each process
                     # started: with top_at_s, what this start cost.
-                    if cold_kb is None:
+                    if not cold:
                         res["top_at_s"] = round(time.time() - t_start, 1)
                         res["top"] = top(f"ab-{label}")
                         res["cpu_60s"] = cpu_average(60)
@@ -968,14 +973,8 @@ def main() -> int:
             # steam-path/taskset. "base" runs first and last: the difference
             # between those two is the noise of this measurement.
             ab: dict = {}
-            # The read-ahead the runtime ships with (a udev rule) is put back
-            # after the cold starts.
-            shipped_kb = next(iter((disk_io().get("devices") or {}).values()), {}).get("read_ahead_kb")
-            report["read_ahead_kb"] = shipped_kb
-            for label, switches, cold_kb in LIGHT_AB:
-                if cold_kb is None and shipped_kb:
-                    disk_io({"read_ahead_kb": shipped_kb})
-                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold_kb=cold_kb)
+            for label, switches, cold in LIGHT_AB:
+                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold=cold)
                 try:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
                     got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
@@ -984,12 +983,12 @@ def main() -> int:
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
-                if res.get("window_s") is not None and cold_kb is None:
+                if res.get("window_s") is not None and not cold:
                     res["typing"] = typing_cost(label)
                 ab[label] = res
             report["light_ab"] = ab
             log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                                "still_drawn", "read_ahead_kb", "disk", "error")},
+                                                                "still_drawn", "cold", "disk", "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
             if a.perf:
@@ -1052,15 +1051,20 @@ def main() -> int:
         log("shutdown", {"qemu_exit": qemu.returncode})
         rc = 0
 
-        # Kernel parameters against whole Steam starts: the same disks booted
-        # once per entry of BOOT_AB. Each boot is what the iPad does when
-        # iDeck opens: Linux boots, Steam starts with nothing in memory.
-        def boot_variant(label: str, words: list) -> dict:
+        # Kernel parameters or engine options against whole Steam starts: the
+        # same disks booted once per entry of BOOT_AB. Each boot is what the
+        # iPad does when iDeck opens: Linux boots, Steam starts with nothing
+        # in memory.
+        def boot_variant(label: str, words: list, cpu_extra: str) -> dict:
             nonlocal qemu, qmp, agent
-            res: dict = {"cmdline_add": " ".join(words)}
+            res: dict = {"cmdline_add": " ".join(words), "cpu_extra": cpu_extra}
             argv2 = list(argv)
             i = argv2.index("-append") + 1
             argv2[i] = " ".join(argv2[i].split() + [w for w in words if w not in argv2[i].split()])
+            if cpu_extra:
+                # A later property of the same name wins in QEMU.
+                i = argv2.index("-cpu") + 1
+                argv2[i] = argv2[i] + "," + cpu_extra
             for k, v in enumerate(argv2):
                 if v.startswith("file,id=con0,path="):
                     argv2[k] = "file,id=con0,path=" + str(a.report / f"console-boot-{label}.log")
@@ -1095,6 +1099,9 @@ def main() -> int:
                     res["top_at_s"] = round(time.time() - t_start, 1)
                     res["top"] = top(f"boot-{label}")
                     res["typing"] = typing_cost(f"boot-{label}")
+                # QEMU's counters for the whole boot, Steam's start and the
+                # typing.
+                res["jit"] = jit_counters()
             except Exception as e:  # noqa: BLE001
                 res["error"] = repr(e)
             finally:
@@ -1109,9 +1116,9 @@ def main() -> int:
 
         if a.steam_boot_ab and window_seen_at is not None:
             report["boot_ab"] = {}
-            for label, words in BOOT_AB:
-                report["boot_ab"][label] = boot_variant(label, words)
-            log("steam-boot-ab", {k: {f: v.get(f) for f in ("boot_s", "window_s", "steam_to_window_s", "kernel_log",
+            for label, words, cpu_extra in BOOT_AB:
+                report["boot_ab"][label] = boot_variant(label, words, cpu_extra)
+            log("steam-boot-ab", {k: {f: v.get(f) for f in ("cpu_extra", "boot_s", "window_s", "steam_to_window_s",
                                                              "error")}
                                   | {"typing_cpu_s": (v.get("typing") or {}).get("cpu_s_total"),
                                      "typing_kernel_cpu_s": (v.get("typing") or {}).get("kernel_cpu_s_total"),

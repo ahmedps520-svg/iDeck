@@ -220,25 +220,11 @@ Reply execute_slow(const Job& job) {
         return rep;
     }
     if (job.op == "disk.io") {
-        // The virtual disks' read-ahead and what they have read and written
-        // since boot. With "read_ahead_kb" the read-ahead is set first (CI
-        // compares cold Steam starts with it; the runtime's own value comes
-        // from a udev rule).
-        const std::vector<agent::DiskIo> disks = agent::parse_diskstats(agent::read_text("/proc/diskstats"));
-        auto read_ahead = [](const std::string& name) { return "/sys/block/" + name + "/queue/read_ahead_kb"; };
-        if (a["read_ahead_kb"].is_number()) {
-            const int64_t kb = a["read_ahead_kb"].as_int(-1);
-            if (kb < 4 || kb > 65536) return fail("read_ahead_kb: 4 to 65536");
-            for (const auto& d : disks) {
-                if (!write_proc(read_ahead(d.name).c_str(), std::to_string(kb).c_str())) {
-                    return fail("cannot set the read-ahead of " + d.name);
-                }
-            }
-        }
+        // What the virtual disks have read and written since boot (CI
+        // measures what a cold start of Steam reads).
         Json devices = Json::object();
-        for (const auto& d : disks) {
+        for (const auto& d : agent::parse_diskstats(agent::read_text("/proc/diskstats"))) {
             Json j = Json::object();
-            j.set("read_ahead_kb", std::atoi(agent::read_text(read_ahead(d.name), 32).c_str()));
             j.set("reads", static_cast<long long>(d.reads));
             j.set("read_sectors", static_cast<long long>(d.read_sectors));
             j.set("read_ms", static_cast<long long>(d.read_ms));

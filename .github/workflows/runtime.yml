@@ -47,11 +47,11 @@ on:
         type: boolean
         default: false
       steam_light_ab:
-        description: Boot test only - restart Steam warm, and cold once per disk read-ahead (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~20 min)
+        description: Boot test only - restart Steam warm and cold (tools/ideck_host.py LIGHT_AB), time its window and profile QEMU with perf (~15 min)
         type: boolean
         default: false
       steam_boot_ab:
-        description: Boot test only - boot the same disks once per kernel parameter set (tools/ideck_host.py BOOT_AB) and time Steam's window (~25 min)
+        description: Boot test only - boot the same disks once per entry of tools/ideck_host.py BOOT_AB (an engine option on and off) and time Steam's window and typing (~25 min)
         type: boolean
         default: false
       boot_test:

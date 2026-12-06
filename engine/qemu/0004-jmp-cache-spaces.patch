@@ -1,0 +1,407 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 2fba3c2..0bcd6ee 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1081,7 +1081,17 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+         tcg_target_initialized = true;
+     }
+ 
+-    cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++    if (cpu->tb_jmp_cache_spaces && cpu->tb_jmp_cache_keep) {
++        CPUJumpSpaces *js = g_new0(CPUJumpSpaces, 1);
++
++        /* iDeck: the first cache is in use, by nobody known yet. */
++        js->id[0] = TB_JMP_SPACE_UNNAMED;
++        js->used[0] = ++js->clock;
++        cpu->tb_jmp_spaces = js;
++        cpu->tb_jmp_cache = &js->table[0];
++    } else {
++        cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++    }
+     tlb_init(cpu);
+ #ifndef CONFIG_USER_ONLY
+     tcg_iommu_init_notifier_list(cpu);
+@@ -1099,5 +1109,9 @@ void tcg_exec_unrealizefn(CPUState *cpu)
+ #endif /* !CONFIG_USER_ONLY */
+ 
+     tlb_destroy(cpu);
+-    g_free_rcu(cpu->tb_jmp_cache, rcu);
++    if (cpu->tb_jmp_spaces) {
++        g_free_rcu(cpu->tb_jmp_spaces, rcu);
++    } else {
++        g_free_rcu(cpu->tb_jmp_cache, rcu);
++    }
+ }
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 19cfd1c..b8e204b 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -146,6 +146,7 @@ static void tlb_window_reset(CPUTLBDesc *desc, int64_t ns,
+ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
+ {
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
++    CPUJumpSpaces *js = cpu->tb_jmp_spaces;
+     int i, i0;
+ 
+     if (unlikely(!jc)) {
+@@ -153,11 +154,64 @@ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
+     }
+ 
+     i0 = tb_jmp_cache_hash_page(page_addr);
++    if (js) {
++        /*
++         * iDeck: the guest does not say here which address space it
++         * invalidates the page in, so it goes from all of them.
++         */
++        for (unsigned t = 0; t < TB_JMP_SPACES; t++) {
++            if (js->id[t] != TB_JMP_SPACE_NONE) {
++                for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
++                    qatomic_set(&js->table[t].array[i0 + i].tb, NULL);
++                }
++            }
++        }
++        cpu->tb_jmp_page_clears++;
++        return;
++    }
+     for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+         qatomic_set(&jc->array[i0 + i].tb, NULL);
+     }
+ }
+ 
++void tcg_jmp_cache_set_space(CPUState *cpu, uint32_t space)
++{
++    CPUJumpSpaces *js = cpu->tb_jmp_spaces;
++    const uint32_t id = space + 1;    /* 0 is TB_JMP_SPACE_NONE */
++    unsigned t, lru = 0;
++
++    assert_cpu_is_self(cpu);
++    g_assert(id != TB_JMP_SPACE_NONE && id != TB_JMP_SPACE_UNNAMED);
++
++    if (!js || js->id[js->cur] == id) {
++        return;
++    }
++    for (t = 0; t < TB_JMP_SPACES; t++) {
++        if (js->id[t] == id) {
++            break;
++        }
++        if (js->used[t] < js->used[lru]) {
++            lru = t;
++        }
++    }
++    if (t == TB_JMP_SPACES) {
++        /*
++         * A new address space takes the cache that was not used for the
++         * longest time. The one in use is the most recent, never this one.
++         */
++        t = lru;
++        if (js->id[t] != TB_JMP_SPACE_NONE) {
++            tb_jmp_cache_clear(&js->table[t]);
++            cpu->tb_jmp_space_evictions++;
++        }
++        js->id[t] = id;
++    }
++    js->used[t] = ++js->clock;
++    js->cur = t;
++    cpu->tb_jmp_cache = &js->table[t];
++    cpu->tb_jmp_space_switches++;
++}
++
+ /**
+  * tlb_mmu_resize_locked() - perform TLB resize bookkeeping; resize if necessary
+  * @desc: The CPUTLBDesc portion of the TLB
+@@ -480,8 +534,13 @@ void tlb_flush_low_by_mmuidx(CPUState *cpu, uint16_t idxmap, unsigned bit)
+      * A jump cache entry is found by virtual address alone, so the
+      * entries for the flushed half must go. The others still name the
+      * same code: their translations were kept.
++     *
++     * With a jump cache per address space nothing goes: the caller
++     * switches to the cache of the new address space
++     * (tcg_jmp_cache_set_space), and the entries of the old one are right
++     * again when the guest returns to it.
+      */
+-    jc = cpu->tb_jmp_cache;
++    jc = cpu->tb_jmp_spaces ? NULL : cpu->tb_jmp_cache;
+     if (likely(jc != NULL)) {
+         for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+             if (!(jc->array[i].pc & high)) {
+@@ -815,6 +874,19 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
+         tcg_flush_jmp_cache(cpu);
+         return;
+     }
++    /*
++     * iDeck: with a cache per address space, each page below is cleared
++     * in all of them. From TB_JMP_PAGE_SIZE pages on that is more work
++     * than emptying them all, and a range that long covers most of each
++     * cache anyway. The address space does not change here, so the
++     * names stay.
++     */
++    if (cpu->tb_jmp_spaces &&
++        d.len >= (vaddr)TARGET_PAGE_SIZE * (TB_JMP_PAGE_SIZE - 1)) {
++        tb_jmp_spaces_clear(cpu->tb_jmp_spaces);
++        cpu->tb_jmp_range_clears++;
++        return;
++    }
+ 
+     /*
+      * Discard jump cache entries for any tb which might potentially
+diff --git a/accel/tcg/monitor.c b/accel/tcg/monitor.c
+index fd0d552..f352dcd 100644
+--- a/accel/tcg/monitor.c
++++ b/accel/tcg/monitor.c
+@@ -199,6 +199,7 @@ static void dump_exec_info(GString *buf)
+     {
+         /* iDeck: the jump caches of all CPUs together. */
+         uint64_t lookups = 0, misses = 0, flushes = 0, low = 0;
++        uint64_t switches = 0, evictions = 0, clears = 0, ranges = 0;
+         CPUState *cpu;
+ 
+         CPU_FOREACH(cpu) {
+@@ -206,6 +207,10 @@ static void dump_exec_info(GString *buf)
+             misses += qatomic_read(&cpu->tb_jmp_misses);
+             flushes += qatomic_read(&cpu->tb_jmp_flushes);
+             low += qatomic_read(&cpu->tlb_low_flushes);
++            switches += qatomic_read(&cpu->tb_jmp_space_switches);
++            evictions += qatomic_read(&cpu->tb_jmp_space_evictions);
++            clears += qatomic_read(&cpu->tb_jmp_page_clears);
++            ranges += qatomic_read(&cpu->tb_jmp_range_clears);
+         }
+         g_string_append_printf(buf, "jmp cache lookups   %" PRIu64 "\n",
+                                lookups);
+@@ -214,6 +219,14 @@ static void dump_exec_info(GString *buf)
+         g_string_append_printf(buf, "jmp cache flushes   %" PRIu64 "\n",
+                                flushes);
+         g_string_append_printf(buf, "TLB ASID flushes    %" PRIu64 "\n", low);
++        g_string_append_printf(buf, "jmp space switches  %" PRIu64 "\n",
++                               switches);
++        g_string_append_printf(buf, "jmp space evictions %" PRIu64 "\n",
++                               evictions);
++        g_string_append_printf(buf, "jmp page clears     %" PRIu64 "\n",
++                               clears);
++        g_string_append_printf(buf, "jmp range clears    %" PRIu64 "\n",
++                               ranges);
+     }
+     tcg_dump_info(buf);
+ }
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index c3a505e..669bbab 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -30,4 +30,56 @@ typedef struct CPUJumpCache {
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
++/*
++ * iDeck (CPUState.tb_jmp_cache_spaces): one jump cache per address space.
++ *
++ * A jump cache entry says "this virtual address is that translation",
++ * which holds in one address space only. Upstream therefore empties the
++ * cache whenever the guest changes the address space (the ASID on Arm):
++ * at every process switch. Here the target names the address space it
++ * switches to (tcg_jmp_cache_set_space), and each of the most recently
++ * used ones keeps a cache of its own; cpu->tb_jmp_cache points to the one
++ * in use. An entry in a cache that is not in use is what a TLB entry
++ * tagged with an ASID is on hardware: it stays until the guest invalidates
++ * the address, and those invalidations (a page, a range, everything) are
++ * applied to every cache here.
++ *
++ * id[] is the name of each cache: NONE for an empty one that belongs to
++ * nobody, UNNAMED for the one in use after everything was flushed. A
++ * flush of everything is also how upstream handles each change of address
++ * space this code is not told about, so a cache never keeps a name across
++ * one: what is filled in afterwards may belong to another address space.
++ *
++ * All fields are used by the CPU's own thread, or with every CPU stopped.
++ */
++#define TB_JMP_SPACES 16
++#define TB_JMP_SPACE_NONE 0
++#define TB_JMP_SPACE_UNNAMED UINT32_MAX
++
++typedef struct CPUJumpSpaces {
++    struct rcu_head rcu;
++    unsigned cur;
++    uint64_t clock;
++    uint32_t id[TB_JMP_SPACES];
++    uint64_t used[TB_JMP_SPACES];
++    CPUJumpCache table[TB_JMP_SPACES];
++} CPUJumpSpaces;
++
++static inline void tb_jmp_cache_clear(CPUJumpCache *jc)
++{
++    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
++        qatomic_set(&jc->array[i].tb, NULL);
++    }
++}
++
++/* Empties the cache of every address space. The names stay. */
++static inline void tb_jmp_spaces_clear(CPUJumpSpaces *js)
++{
++    for (unsigned t = 0; t < TB_JMP_SPACES; t++) {
++        if (js->id[t] != TB_JMP_SPACE_NONE) {
++            tb_jmp_cache_clear(&js->table[t]);
++        }
++    }
++}
++
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 8b927a6..ca8ebb2 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -683,14 +683,27 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
+ void tcg_flush_jmp_cache(CPUState *cpu)
+ {
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
++    CPUJumpSpaces *js = cpu->tb_jmp_spaces;
+ 
+     /* During early initialization, the cache may not yet be allocated. */
+     if (unlikely(jc == NULL)) {
+         return;
+     }
+ 
+-    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+-        qatomic_set(&jc->array[i].tb, NULL);
++    if (js) {
++        /*
++         * iDeck: every address space loses its cache, and its name: the
++         * caller may be changing the address space (tb-jmp-cache.h).
++         */
++        tb_jmp_spaces_clear(js);
++        for (unsigned t = 0; t < TB_JMP_SPACES; t++) {
++            js->id[t] = TB_JMP_SPACE_NONE;
++            js->used[t] = 0;
++        }
++        js->id[js->cur] = TB_JMP_SPACE_UNNAMED;
++        js->used[js->cur] = ++js->clock;
++    } else {
++        tb_jmp_cache_clear(jc);
+     }
+     qatomic_set(&cpu->tb_jmp_flushes, qatomic_read(&cpu->tb_jmp_flushes) + 1);
+ }
+diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
+index 1f195c1..31c0265 100644
+--- a/include/exec/cputlb.h
++++ b/include/exec/cputlb.h
+@@ -190,6 +190,20 @@ void tlb_flush_by_mmuidx(CPUState *cpu, uint16_t idxmap);
+  */
+ void tlb_flush_low_by_mmuidx(CPUState *cpu, uint16_t idxmap, unsigned bit);
+ 
++/**
++ * tcg_jmp_cache_set_space:
++ * @cpu: CPU whose address space changes; must be the current CPU
++ * @space: a number that names the new address space, below 2^31
++ *
++ * iDeck: with a jump cache per address space (CPUState.tb_jmp_cache_spaces),
++ * use the one that belongs to @space from now on. Call it after
++ * tlb_flush_low_by_mmuidx(), which then leaves the jump cache alone.
++ * Every other way of changing the address space has to flush the jump
++ * cache as upstream does (tcg_flush_jmp_cache). Does nothing without
++ * CPUState.tb_jmp_cache_spaces.
++ */
++void tcg_jmp_cache_set_space(CPUState *cpu, uint32_t space);
++
+ /**
+  * tlb_flush_by_mmuidx_all_cpus_synced:
+  * @cpu: Originating CPU of the flush
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index a1d7dba..3280f44 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -516,6 +516,18 @@ struct CPUState {
+     uint64_t tb_jmp_misses;
+     uint64_t tb_jmp_flushes;
+     uint64_t tlb_low_flushes;
++    /*
++     * iDeck: one jump cache per address space (accel/tcg/tb-jmp-cache.h).
++     * The target sets tb_jmp_cache_spaces before the CPU is realized, and
++     * tb_jmp_cache_keep with it: the caches of the other address spaces
++     * are only touched by this CPU's thread or with every CPU stopped.
++     */
++    bool tb_jmp_cache_spaces;
++    struct CPUJumpSpaces *tb_jmp_spaces;
++    uint64_t tb_jmp_space_switches;
++    uint64_t tb_jmp_space_evictions;
++    uint64_t tb_jmp_page_clears;
++    uint64_t tb_jmp_range_clears;
+ 
+     GArray *gdb_regs;
+     int gdb_num_regs;
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 8b72d42..db5345c 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -1991,7 +1991,8 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+ #if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+     /* Use pc-relative instructions in system-mode */
+     tcg_cflags_set(cs, CF_PCREL);
+-    cs->tb_jmp_cache_keep = cpu->jmp_cache_keep;
++    cs->tb_jmp_cache_spaces = cpu->jmp_cache_asid && cpu->asid_keep_global;
++    cs->tb_jmp_cache_keep = cpu->jmp_cache_keep || cs->tb_jmp_cache_spaces;
+ #endif
+ 
+     /* If we needed to query the host kernel for the CPU features
+@@ -2678,6 +2679,7 @@ static const Property arm_cpu_properties[] = {
+     DEFINE_PROP_UINT64("x-host-vfp-debug", ARMCPU, host_vfp_debug, 0),
+     DEFINE_PROP_BOOL("x-asid-keep-global", ARMCPU, asid_keep_global, false),
+     DEFINE_PROP_BOOL("x-jmp-cache-keep", ARMCPU, jmp_cache_keep, false),
++    DEFINE_PROP_BOOL("x-jmp-cache-asid", ARMCPU, jmp_cache_asid, false),
+     DEFINE_PROP_BOOL("backcompat-pauth-default-use-qarma5", ARMCPU,
+                       backcompat_pauth_default_use_qarma5, false),
+ };
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index dcc0778..b0ea1c3 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -1049,6 +1049,14 @@ struct ArchCPU {
+      */
+     bool jmp_cache_keep;
+ 
++    /*
++     * QOM property x-jmp-cache-asid: a jump cache per ASID of the EL1&0
++     * regime (CPUState.tb_jmp_cache_spaces). It needs x-asid-keep-global,
++     * which is where the ASID change is seen, and implies
++     * x-jmp-cache-keep.
++     */
++    bool jmp_cache_asid;
++
+     /* QOM property to indicate we should use the back-compat QARMA5 default */
+     bool backcompat_pauth_default_use_qarma5;
+ 
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 552caed..9e9a3fc 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -4353,6 +4353,8 @@ static bool ttbr_el1_asid_unused(CPUARMState *env, const ARMCPRegInfo *ri)
+ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                             uint64_t value)
+ {
++    bool low_flushed = false;
++
+     /* If the ASID changes (with a 64-bit write), we must flush the TLB.  */
+     if (cpreg_field_is_64bit(ri) &&
+         extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
+@@ -4385,12 +4387,25 @@ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                                     ARMMMUIdxBit_E10_1 |
+                                     ARMMMUIdxBit_E10_1_PAN,
+                                     55);
++            low_flushed = true;
+         } else {
+             tlb_flush(CPU(cpu));
+             env->tlb_high_ng = false;
+         }
+     }
+     raw_write(env, ri, value);
++    if (low_flushed) {
++        /*
++         * iDeck (x-jmp-cache-asid): the jump cache of the ASID that is
++         * current now. TCR_EL1.A1 selects the register it is in. The
++         * upper half is in each of these caches too: its entries are
++         * global here, and their invalidations reach every cache.
++         */
++        bool a1 = extract64(env->cp15.tcr_el[1], 22, 1);
++        uint64_t ttbr = a1 ? env->cp15.ttbr1_el[1] : env->cp15.ttbr0_el[1];
++
++        tcg_jmp_cache_set_space(env_cpu(env), extract64(ttbr, 48, 16));
++    }
+ }
+ 
+ static void vmsa_tcr_ttbr_el2_write(CPUARMState *env, const ARMCPRegInfo *ri,

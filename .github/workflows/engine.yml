@@ -94,7 +94,7 @@ jobs:
             --kernel out/Image --busybox /usr/bin/busybox \
             --bin build/core/ideck-fpcheck-aarch64-linux-musl:ideck-fpcheck \
             --bin build/core/ideck-bench-aarch64-linux-musl:ideck-bench \
-            --cpu "$GUEST_CPU,x-host-vfp=on,x-asid-keep-global=on,x-jmp-cache-keep=on" --out out/vfp-asid
+            --cpu "$GUEST_CPU,x-host-vfp=on,x-asid-keep-global=on,x-jmp-cache-keep=on,x-jmp-cache-asid=on" --out out/vfp-asid
       - name: Compare with hardware
         run: |
           python engine/compare.py --native out/native --off out/vfp-off --on out/vfp-on \
