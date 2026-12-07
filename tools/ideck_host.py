@@ -483,17 +483,21 @@ def parse_jit_info(text: str) -> dict:
 # there a minute after its start, nearly all of it in 2 to 12 files
 # "u1000-Shm_<8 hex digits>" of 26,218,496 bytes each.
 #
+# Steam's own -no-shared-textures, measured and not used (run 47776918651,
+# two starts with it between three plain ones): windows of 30.3 and 30.4 s
+# against 33.4, 31.8 and 30.3 s, 657 and 652 against 657 to 667 million
+# jump lookups, typing 37.2 against 38.6 and 36.7 CPU-seconds. The files
+# of 26,218,496 bytes are there with it as without (4 and 6 against 2, 4
+# and 10).
+#
+# /tmp is memory too (a quarter of the RAM) and Steam writes a minidump
+# there at every start. Nothing builds up that matters: 9.8, 3.6, 11.1,
+# 11.8, 12.4 and 11.8 MB of 1,027 MB with Steam running in the six rows of
+# that run.
+#
 # Each row: a label, what steam.configure gets besides the usual, and
 # whether Linux's file cache is emptied first.
-#
-# The rows of this run: Steam's own -no-shared-textures (in the client's
-# option list, not measured before) against plain starts, alternating. The
-# 26,218,496-byte files look like pictures the web helper hands to Steam;
-# the question is what the option does to them, to the window's time and
-# to the cost of typing.
-NO_SHARED = {"steam_args": "-no-shared-textures"}
-LIGHT_AB = [("base", {}, False), ("cold", {}, True), ("noshared", NO_SHARED, False), ("base-2", {}, False),
-            ("noshared-2", NO_SHARED, False), ("base-again", {}, False)]
+LIGHT_AB = [("base", {}, False), ("cold", {}, True), ("base-again", {}, False)]
 # Bytes a stopped Steam may leave in /dev/shm. A running one holds 82 to
 # 344 MB; nothing else in the session keeps anything there.
 SHM_LEFT_LIMIT = 16 << 20
@@ -502,7 +506,7 @@ SHM_LEFT_LIMIT = 16 << 20
 # 15 minutes the first start of a run is given.
 LIGHT_WINDOW_LIMIT_S = 300
 # The typing test runs after these only.
-LIGHT_TYPED = {"base", "noshared", "base-again"}
+LIGHT_TYPED = {"base", "base-again"}
 
 
 def failed_steam_steps(steps: list) -> list:
@@ -1386,7 +1390,8 @@ def main() -> int:
                               "largest_running": next((h.get("largest") for h in reversed(list(held.values()))
                                                        if h.get("largest")), None),
                               # /tmp is memory as well; Steam writes a minidump
-                              # there at every start. Recorded, not judged.
+                              # there at every start. Recorded, not judged:
+                              # it held 3.6 to 12.4 MB and did not build up.
                               "tmp_size": next(((h.get("tmp") or {}).get("size") for h in held.values()
                                                 if h.get("tmp")), None),
                               "tmp_used_running": {k: (h.get("tmp") or {}).get("used") for k, h in held.items()}},

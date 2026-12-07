@@ -93,7 +93,7 @@ Before each start `steam_prefs.py --light` sets four of Steam's settings for eve
 - Now `steam-installed.sh` answers in the launcher's own shell: `steamrtarm64/steam` is there, executable and a little-endian AArch64 ELF file, `steamrt64` is not a link (the layout of early runtimes), and the bootstrap's state file says `"status": "installed"` and `"mode": "full"`.
 - It says yes only where `is_installed()` in `steam_bootstrap.py` does. A test runs both on the same cases (Linux only). Where the shell says no, the launcher asks `--check` before it installs anything, so a state file written in another form costs a Python start, not an install.
 - In CI the time from the service's start to Steam's first line went from a median of 1.03 s to 0.28 s on machines of the same speed ([PERFORMANCE](PERFORMANCE.md#a-launcher-without-python-and-two-steam-options-that-change-nothing-ci-2026-12-07-runtime-0118)).
-- A CI run can give Steam extra options of its own (`steam.configure`, `steam_args`; words that start with one dash). The app does not send any. `-cef-disable-breakpad` and `-cef-disable-hang-timeouts` were measured this way and are not used.
+- A CI run can give Steam extra options of its own (`steam.configure`, `steam_args`; words that start with one dash). The app does not send any. `-cef-disable-breakpad`, `-cef-disable-hang-timeouts`, `-no-child-update-ui`, `-disablelauncherservice`, `-noipv6`, `-vrskip`, `-nocrashmonitor`, `-noassert` and `-no-shared-textures` were measured this way and are not used: none made the start shorter ([PERFORMANCE](PERFORMANCE.md#steams-shared-memory-fills-devshm-four-more-options-without-gain-ci-2026-12-07)).
 - **Not verified on the iPad.**
 
 ## Shared memory left by a stopped Steam (runtime 0.1.19)

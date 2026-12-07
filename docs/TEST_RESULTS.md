@@ -1106,9 +1106,30 @@ Not verified:
   0.1.15 to 0.1.19 have not been installed there.
 - The library after sign-in.
 
-Written after it, not yet run: the operation `shm` also reports the size of
-`/tmp` and what is used there. `/tmp` is memory in the guest (a quarter of the
-RAM at most), and Steam writes a minidump there at every start.
+Written after it: the operation `shm` also reports the size of `/tmp` and
+what is used there. `/tmp` is memory in the guest (a quarter of the RAM at
+most), and Steam writes a minidump there at every start.
+
+### CI, 2026-12-07: `-no-shared-textures`; what `/tmp` holds (run 47776918651)
+
+Commit 918afc9, version 0.1.20 not published, quick Steam test with the
+restart rows. Linux up in 20.5 s; Steam's window 567.2 s after the boot.
+
+- Plain starts: window after 33.4, 31.8 and 30.3 s. With
+  `-no-shared-textures`: 30.3 and 30.4 s. Typing 150 letters: 38.6 and 36.7
+  CPU-seconds plain, 37.2 with the option, text drawn each time. The option
+  is not used.
+- The files of 26,218,496 bytes in `/dev/shm` are there with the option as
+  without: 4 and 6 against 2, 4 and 10.
+- `/tmp`: 1,026,961,408 bytes. With Steam running it held 9.8, 3.6, 11.1,
+  11.8, 12.4 and 11.8 MB in the six restarts: nothing builds up that matters.
+- Start with an empty file cache: 39.8 s. 33.4 s for the sampled start,
+  63.9 s with zink, 34.9 s back at the default.
+- One launch of the web helper in each start; `/dev/shm` held 0 bytes after
+  each stop.
+- `ci.yml` run 47776918239 passed for the same commit.
+
+Not verified: anything on the iPad.
 
 ### iOS app builds (`ios.yml`)
 

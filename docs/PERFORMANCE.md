@@ -611,7 +611,19 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 
 **Runtime 0.1.19 is published with it** (release run 47769812667, commit 96caa45): 8 starts of Steam, a window and one launch of the web helper in each, 0 bytes in `/dev/shm` after each of the 6 stops.
 
-**`/tmp` is memory in the guest as well** (a quarter of the RAM at most), and Steam writes a minidump there at every start. How much that adds per start is not measured yet; from the next run the boot test records what `/tmp` holds at every restart.
+**`/tmp` does not build up** (run 47776918651, commit 918afc9). It is memory in the guest as well, a quarter of the RAM at most (1,027 MB here), and Steam writes a minidump there at every start. With Steam running it held 9.8, 3.6, 11.1, 11.8, 12.4 and 11.8 MB in the six restarts of that run. Nothing to change: even at the 0.7 MB more that two of the rows show, it would take over a thousand starts to fill it.
+
+**`-no-shared-textures` is not used** (same run; the option is in the client's own list). Two starts with it between three plain ones:
+
+| | With `-no-shared-textures` | Plain |
+|---|---|---|
+| Window | 30.3, 30.4 s | 33.4, 31.8, 30.3 s |
+| Jump lookups | 657, 652 million | 657, 666, 667 million |
+| Typing 150 letters | 37.2 CPU-seconds | 38.6, 36.7 CPU-seconds |
+| Files of 26,218,496 bytes in `/dev/shm` | 4, 6 | 2, 4, 10 |
+
+- The option reached Steam's command line in both starts. The start, the typing and the large files are the same with it.
+- While typing, the web helper used 35.8 to 36.2 of the 36.7 to 38.6 CPU-seconds and `steam` itself 0.9 to 1.4. Handing the pictures to Steam is not where the time goes.
 
 ## Logged on the iPad from build 34
 
