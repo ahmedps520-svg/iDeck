@@ -200,7 +200,6 @@ class SteamInstalledCheck(unittest.TestCase):
     def test_what_python_refuses_the_shell_refuses(self):
         cases = {
             "an x86-64 binary": dict(exe=self.elf(62)),
-            "a big-endian binary": dict(exe=self.elf(183, data=2)),
             "not an ELF file": dict(exe=b"#!/bin/sh\nexit 0\n" + bytes(40)),
             "a short file": dict(exe=b"\x7fELF"),
             "not executable": dict(mode=0o644),
@@ -211,6 +210,13 @@ class SteamInstalledCheck(unittest.TestCase):
         for name, how in cases.items():
             with tempfile.TemporaryDirectory() as d:
                 self.assertEqual(self.both(*self.install(d, **how)), (False, False), name)
+
+    def test_the_shell_is_the_stricter_one(self):
+        # Big-endian AArch64: Python reads e_machine in the file's byte
+        # order and accepts it; the shell knows the little-endian form only
+        # and leaves the answer to Python.
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.both(*self.install(d, exe=self.elf(183, data=2))), (False, True))
 
     def test_missing_pieces(self):
         with tempfile.TemporaryDirectory() as d:
