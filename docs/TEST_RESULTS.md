@@ -980,6 +980,43 @@ window 381.3 s after the boot. Table in
   The test was wrong, not the launcher. Run 47735148516 (commit 0d7ec89)
   passed on all four systems.
 
+### Linux runtime 0.1.18: published (run 47740656273, 2026-12-07)
+
+Commit 407f5c5. Release `runtime-0.1.18`; `runtime-latest/manifest.json` names
+0.1.18. The app installs it from Runtime › Check for Runtime Update; no new app
+build is needed for it.
+
+What is new in the image:
+- `ideck-steam-launch` checks that Steam is installed without starting
+  Python, and `steam_prefs.py` starts with two imports
+  ([STEAM](STEAM.md#the-launchers-install-check-runtime-0118)).
+
+Boot test (4 vCPUs, software-drawn Steam UI, 1 GiB TCG cache; QEMU with engine
+patches 0001 to 0004 and the options the app sets):
+- Linux up in 22.2 s (one of the slower CI machines). Steam installed itself
+  and showed its window 545.8 s after the boot.
+- From the service's start to Steam's first line: 0.43 to 1.14 s in the 8
+  Steam starts. The three runs before the change on machines as slow had
+  1.46 to 3.04 s.
+- Steam restarts: window after 33.4 and 33.3 s with a warm file cache, 41.2 s
+  with an empty one; 649 to 685 million jump lookups. Runtime 0.1.17's
+  release run, on a slightly faster machine, had 33.4 and 31.8 s, and 42.8 s.
+- One launch of the web helper in each of the 8 starts. The code cache held
+  the 34,352,000-byte entry after the run.
+- Typing 150 letters: 39.4 and 40.0 CPU-seconds, text drawn both times.
+- `fpcheck`: 189 patterns and the mixed sequences equal to hardware.
+- Provisioning ends as "failed" as in every CI run (no GPU, no sound device).
+- New in the artifact: `steam-options.txt`, the 268 launch options this
+  client (1794536281) contains, and the binaries each one is in.
+- `ci.yml` run 47740388332 passed for the same commit.
+
+Not verified:
+- Anything on the iPad. Build 46 has not been started there, and runtimes
+  0.1.15 to 0.1.18 have not been installed there.
+- The launcher's check on an installation made by an older runtime. If the
+  state file there reads differently, the launcher asks Python as before.
+- The library after sign-in.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |

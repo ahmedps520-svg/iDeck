@@ -525,8 +525,9 @@ Seconds from systemd's "Started" line to Steam's first line, every Steam start o
 | 47708045298, before | 16.2 s | 0.82 to 2.10 s, median 1.03 s | 19 |
 | 47734362355, after | 15.4 s | 0.22 to 0.65 s, median 0.28 s | 12 |
 | 47715513817, 47715964536 and 47726352704, before, slower machines | 20.7 to 24.3 s | 1.46 to 3.04 s | 37 |
+| 47740656273, after (the release run of 0.1.18), a slower machine | 22.2 s | 0.43 to 1.14 s, median 0.60 s | 8 |
 
-About 0.7 s less on a fast CI machine. The change has not run on a slow one yet; before it, such a machine needed about twice as long as a fast one.
+About 0.7 s less on a fast CI machine and somewhat over 1 s on a slow one.
 
 **Run 47734362355** (commit 61fe028, one machine, Linux up in 15.4 s, 4 vCPUs, software-drawn UI). Steam's own options reach it through `steam.configure` (`steam_args`), as Chromium's do.
 
