@@ -87,7 +87,7 @@ install -m 0755 "$BENCH" "$ROOT/usr/lib/ideck/ideck-bench"
 # (real hardware) computes for it; the agent's fpcheck.run compares.
 install -m 0755 "$FPCHECK" "$ROOT/usr/lib/ideck/ideck-fpcheck"
 python3 "$HERE/linux/fpcheck_reference.py" "$FPCHECK" "$ROOT/usr/lib/ideck/fpcheck-reference.json"
-chmod 0755 "$ROOT"/usr/lib/ideck/{ideck-steam-launch,ideck-steam-url,session,set-resolution,init-home,zram-swap,steam-path/taskset} \
+chmod 0755 "$ROOT"/usr/lib/ideck/{ideck-steam-launch,ideck-steam-url,session,set-resolution,init-home,zram-swap,steam-path/taskset,steam-shm-clean} \
            "$ROOT"/usr/lib/ideck/*.py
 echo "$VERSION" > "$ROOT/usr/lib/ideck/runtime-version"
 python3 "$HERE/linux/fex_components.py" "$ROOT/usr/lib/ideck/components.json"

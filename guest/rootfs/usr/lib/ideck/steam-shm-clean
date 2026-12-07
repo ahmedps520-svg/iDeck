@@ -1,0 +1,19 @@
+#!/bin/sh
+# Removes the shared memory a stopped Steam left behind.
+#
+# Steam and its web helper keep their shared memory as files in /dev/shm
+# named "u<uid>-...", new names for every Steam process, and do not remove
+# them when they stop. /dev/shm is memory: in CI, with 4 GiB of RAM, it was
+# full after 12 starts of Steam in one session. From then on Chromium found
+# no room for its own shared memory ("Less than 64MB of free space in
+# temporary directory for shared memory files: 3"), Steam restarted a web
+# helper that did not come up 10 s after its launch, and after one more
+# start no window appeared at all (runs 47715964536 and 47746336937).
+#
+# ideck-steam.service runs this after Steam and everything it started are
+# gone, so nothing uses these files any more. Only this user's own regular
+# files with Steam's prefix are removed.
+dir=${1:-/dev/shm}
+uid=$(id -u) || exit 0
+find "$dir" -maxdepth 1 -type f -user "$uid" -name "u$uid-*" -delete 2>/dev/null
+exit 0

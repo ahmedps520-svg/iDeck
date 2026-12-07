@@ -1017,6 +1017,34 @@ Not verified:
   state file there reads differently, the launcher asks Python as before.
 - The library after sign-in.
 
+### CI, 2026-12-07: more Steam options; `/dev/shm` full after 12 starts (run 47746336937)
+
+Commit 0decbad, version 0.1.19 not published, quick Steam test with the
+restart rows. Linux up in 21.1 s; Steam's window 598.0 s after the boot.
+
+- Plain starts: window after 31.7, 31.8 and 33.3 s. With
+  `-no-child-update-ui -disablelauncherservice -noipv6 -vrskip`: 34.9, 30.2
+  and 31.8 s. With `-nocrashmonitor` and with `-noassert`: 31.8 s each, the
+  minidump uploaded as before. None is used.
+- `-profilestartup`: Steam loaded its interface six times; window after
+  98.9 s.
+- Start with an empty file cache: 39.6 s. Launcher: 0.40 to 0.98 s in the
+  ten restarts before the failure.
+- Typing after the first plain start: 39.2 CPU-seconds, text drawn.
+- **The 13th start of Steam failed, and the three rows after it showed no
+  window.** Web helper launched twice, window after 82.2 s, typed text not
+  drawn; then 13 helper launches and no window; then Steam ending after 20 s
+  each time. Chromium's log: "Less than 64MB of free space in temporary
+  directory for shared memory files: 3".
+- The run was reported as passed. The boot test's result did not look at
+  restarts without a window.
+- `ci.yml` run 47746337246 passed for the same commit.
+
+Written after it, not yet run: `steam-shm-clean` after every stop of Steam,
+the agent operation `shm`, the boot test step `steam-shm`, and a failed boot
+test for a restart without a window
+([PERFORMANCE](PERFORMANCE.md#steams-shared-memory-fills-devshm-four-more-options-without-gain-ci-2026-12-07)).
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |

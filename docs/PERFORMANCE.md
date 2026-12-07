@@ -549,11 +549,46 @@ The screen is looked at every 1.5 s, so the times come in steps. Typing 150 lett
   - Steam asked for the first browser when the helper answered, 8 s after the launch, asked again 2 to 3 s later (`RetryCreateBrowser` in `steamui_html.txt`) and had the browser 10.2 s after the launch.
   - Steam also asked a second time in both starts with an empty file cache of the two runs that kept the log, and had its answer right after.
   - Less the 8 s, these two starts were 3.4 s shorter than `base`: Steam's own start-up was done before the helper began, and the helper then needed 8.4 and 8.5 s to the sign-in window instead of 9.3 to 12.2 s. In a normal start both work at the same time.
-- **What made Steam launch a second helper in the V8 run is still not known.** There the second launches came 10.1 to 10.3 s after the first. A first browser 10.2 s after the launch did not do it here.
+- **What made Steam launch a second helper in the V8 run was not known here.** There the second launches came 10.1 to 10.3 s after the first. A first browser 10.2 s after the launch did not do it here. The next section has the cause: `/dev/shm` was full.
 
 **Default from runtime 0.1.18:** the launcher as above. No option was added to Steam's command line.
 
 **Not measured:** anything on the iPad.
+
+## Steam's shared memory fills /dev/shm; four more options without gain (CI, 2026-12-07)
+
+Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.1.18's image, 4 GiB of RAM.
+
+**The options** are from the client's own list (`steam-options.txt`). Plain starts and starts with a set of four alternated:
+
+| Start | Window | Sign-in window made, after Steam's first line | Jump lookups |
+|---|---|---|---|
+| plain, three times | 31.7, 31.8, 33.3 s | 23.4, 21.1, 24.1 s | 659, 674, 661 million |
+| `-no-child-update-ui -disablelauncherservice -noipv6 -vrskip`, three times | 34.9, 30.2, 31.8 s | 24.7, 22.2, 22.5 s | 696, 642, 663 million |
+| `-nocrashmonitor` | 31.8 s | 21.5 s | 672 million |
+| `-noassert` | 31.8 s | 22.3 s | 674 million |
+| `-profilestartup` | 98.9 s | 22.5 s, then five more times | 2,123 million |
+
+- **The set of four is not used.** Each option did what it says: no second `steam` process for the update window, no start of `steam-runtime-launcher-service`. The start is as long with it as without.
+- **`-nocrashmonitor` and `-noassert` are not used.** The minidump of the web helper's assert is made and uploaded as before.
+- **`-profilestartup` is not a setting for use.** With it Steam loaded its interface six times, 13 s apart, and the window stayed after 98.9 s.
+
+**The finding of the run** came after those rows. The 13th start of Steam in the session went wrong, and the three rows after it showed no window:
+
+| Start | What happened |
+|---|---|
+| 13th (`base-again`) | Web helper launched twice, 10.2 s apart. Window after 82.2 s. Steam's script could not load its parts (`ChunkLoadError`), its connection to the client failed and reconnected for a minute, and the typed text was not drawn |
+| 14th (plain, QEMU sampled on the host) | 13 launches of the web helper, 10 s apart, then "Timed out waiting for webhelper init", and Steam ended. systemd started it three more times; each ended after 20 s. No window |
+| The two rows after it | Four starts each, until the start limit; every one ended after 20 s. No window |
+
+- **The cause is `/dev/shm`.** Chromium's log of the 13th start says "Less than 64MB of free space in temporary directory for shared memory files: 56", and "3" for the second helper. `/dev/shm` is memory. By Linux's default it may take half of the RAM, about 2 GiB here; its size was not read out in this run.
+- Steam and its web helper keep their shared memory as files there, and a stopped Steam leaves them. 12 starts filled it.
+- The V8 run (47715964536) went wrong in the same way from its 11th start on: second helper launches, windows after 90 to 107 s, then none. Its Chromium log was not kept, so the cause there is inferred from this run.
+- The three runs with 8 to 12 starts had no such line in Chromium's log and one helper launch per start.
+
+**What it means on the iPad:** one session of the app starts Steam once, and more often only when Steam is restarted from the app, when a Steam switch in Settings is changed, or after a crash. Each of those starts left its shared memory behind until the VM was shut down, and that memory was no longer free for games. How much one start leaves is measured in the next run; from this one it would be about 160 MB (2 GiB in 12 starts), if `/dev/shm` has the default size.
+
+**The change (runtime 0.1.19, not yet run):** `ideck-steam.service` runs `steam-shm-clean` after every stop of Steam ([STEAM](STEAM.md#shared-memory-left-by-a-stopped-steam-runtime-0119)). The boot test records what `/dev/shm` holds at every restart, and it fails when a stopped Steam leaves more than 16 MB there or when a restart shows no window. Until now a run with such starts was reported as passed, as this one was.
 
 ## Logged on the iPad from build 34
 

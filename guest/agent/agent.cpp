@@ -236,6 +236,12 @@ Reply execute_slow(const Job& job) {
         rep.result.set("devices", std::move(devices));
         return rep;
     }
+    if (job.op == "shm") {
+        // What /dev/shm holds: Steam's shared memory, also what a stopped
+        // Steam left there (CI checks that steam-shm-clean removed it).
+        rep.result = agent::shm_usage("/dev/shm", 12);
+        return rep;
+    }
     if (job.op == "steam.package") {
         // Read-only view of the client updater's state in Steam/package/:
         // every entry with its size, plus the text of small files that are

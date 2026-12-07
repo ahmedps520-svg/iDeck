@@ -62,6 +62,11 @@ ideck::Json static_info();
 // and two statfs calls, no walk through /proc.
 ideck::Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& now);
 
+// What is in a memory file system such as /dev/shm: its size, what is used,
+// the number of files and the `limit` largest with the bytes each holds.
+// Steam leaves its shared memory there (steam-shm-clean); CI measures it.
+ideck::Json shm_usage(const char* dir, size_t limit);
+
 // One whole virtual disk in /proc/diskstats.
 struct DiskIo {
     std::string name;  // "vda"

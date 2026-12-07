@@ -279,5 +279,49 @@ class WebHelperShim(unittest.TestCase):
                           "--disk-cache-size=0", "--js-flags=--a --b", "--p=*"])
 
 
+class SteamShmClean(unittest.TestCase):
+    """steam-shm-clean: the shared memory a stopped Steam left in /dev/shm."""
+
+    SCRIPT = ROOT / "guest" / "rootfs" / "usr" / "lib" / "ideck" / "steam-shm-clean"
+    UNIT = ROOT / "guest" / "rootfs" / "etc" / "systemd" / "system" / "ideck-steam.service"
+
+    def test_only_this_users_steam_files_go(self):
+        import shutil
+        import subprocess
+        sh = shutil.which("sh")
+        if os.name == "nt" or not sh or not shutil.which("find"):
+            self.skipTest("needs a POSIX shell and find")
+        uid = os.getuid()
+        with tempfile.TemporaryDirectory() as d:
+            shm = Path(d)
+            for name in (f"u{uid}-Shm_1a2b3c", f"u{uid}-ValveIPCSharedObj-Steam", f"u{uid + 1}-Shm_1a2b3c",
+                         "pulse-shm-1234", ".org.chromium.Chromium.AbCdEf", f"xu{uid}-Shm_1"):
+                (shm / name).write_bytes(b"x" * 16)
+            (shm / f"u{uid}-dir").mkdir()
+            (shm / f"u{uid}-dir" / f"u{uid}-inside").write_bytes(b"x")
+            outside = shm / "kept-target"
+            outside.write_bytes(b"x")
+            (shm / f"u{uid}-link").symlink_to(outside)
+            r = subprocess.run([sh, str(self.SCRIPT), d], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            self.assertEqual(sorted(p.name for p in shm.iterdir()),
+                             sorted([f"u{uid + 1}-Shm_1a2b3c", "pulse-shm-1234", ".org.chromium.Chromium.AbCdEf",
+                                     f"xu{uid}-Shm_1", f"u{uid}-dir", "kept-target", f"u{uid}-link"]))
+            self.assertTrue((shm / f"u{uid}-dir" / f"u{uid}-inside").exists())
+
+    def test_a_missing_directory_is_no_error(self):
+        import shutil
+        import subprocess
+        sh = shutil.which("sh")
+        if os.name == "nt" or not sh or not shutil.which("find"):
+            self.skipTest("needs a POSIX shell and find")
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run([sh, str(self.SCRIPT), str(Path(d) / "absent")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_the_service_runs_it_after_every_stop(self):
+        self.assertIn("\nExecStopPost=/usr/lib/ideck/steam-shm-clean\n", self.UNIT.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

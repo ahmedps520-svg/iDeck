@@ -378,6 +378,15 @@ class BootAb(unittest.TestCase):
         self.assertEqual(h.option_words(binary), {"-cef-disable-breakpad", "-silent", "-no_cef-sandbox"})
         self.assertEqual(h.option_words(b""), set())
 
+    def test_steam_steps_that_fail_a_boot_test(self):
+        # Run 47746336937: three starts without a window, reported as passed.
+        steps = [{"step": "provision", "ok": False}, {"step": "steam-ab-light-base", "ok": True},
+                 {"step": "steam-ab-light-perf", "ok": False}, {"step": "steam-ab-zink", "ok": False},
+                 {"step": "steam-shm", "ok": False}, {"step": "steam-webhelpers-zink", "ok": False}]
+        self.assertEqual(h.failed_steam_steps(steps), ["steam-ab-light-perf", "steam-ab-zink", "steam-shm"])
+        self.assertEqual(h.failed_steam_steps([{"step": "provision", "ok": False},
+                                               {"step": "steam-shm", "ok": True}]), [])
+
 
 class SteamWindowSettled(unittest.TestCase):
     def test_static_page_settles(self):

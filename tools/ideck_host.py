@@ -423,7 +423,8 @@ def parse_jit_info(text: str) -> dict:
 # cache on, Steam launched its web helper a second time 10 s after the
 # first (webhelper_launches in each row now), and the window took 90 to
 # 107 s. The runs with the launcher's switches alone (47708045298,
-# 47715513817, 47726352704) had one launch per start.
+# 47715513817, 47726352704) had one launch per start. The cause was found
+# in run 47746336937 (below): /dev/shm was full.
 #
 # Steam's own logs (run 47726352704, a slow machine, warm starts) put the
 # first browser 6.3 to 8.4 s after the helper's launch: Chromium is up after
@@ -445,43 +446,61 @@ def parse_jit_info(text: str) -> dict:
 # since removed) was not launched again: Steam asked for the browser when
 # the helper answered, 8 s after the launch, asked once more 2 to 3 s
 # later (RetryCreateBrowser in steamui_html.txt, as in every start with an
-# empty file cache) and had it 10.2 s after the launch. What exactly makes
-# Steam launch a second helper is not known.
+# empty file cache) and had it 10.2 s after the launch.
+#
+# More options the installed client has (steam-options.txt of run
+# 47740656273), measured and not used (run 47746336937, a slow machine;
+# three plain starts against three with the set, alternating):
+#   -no-child-update-ui -disablelauncherservice -noipv6 -vrskip together
+#     (no second steam process for the update window, no start of a launcher
+#     service the ARM64 client does not have, no IPv6 tests, no SteamVR
+#     check): windows of 34.9, 30.2 and 31.8 s against 31.7, 31.8 and
+#     33.3 s; the sign-in window made 24.7, 22.2 and 22.5 s after Steam's
+#     first line against 23.4, 21.1 and 24.1 s; 642 to 696 against 659 to
+#     674 million jump lookups.
+#   -nocrashmonitor, -noassert: 31.8 s each, and the minidump of the web
+#     helper's assert is uploaded as before.
+#   -profilestartup makes Steam load its interface six times, 13 s apart
+#     (98.9 s to a window that stays). Not a setting for use.
+#
+# What makes Steam launch a second helper (same run): /dev/shm was full.
+# Steam's shared memory is files there that it does not remove when it
+# stops, and the 13th start of the session found 56 MB free, then 3 MB
+# (cef_log.txt: "Less than 64MB of free space in temporary directory for
+# shared memory files"). The helper did not come up, Steam launched it
+# again after 10 s ("Restart webhelper process" in steamui_html.txt), the
+# window took 82 s, its script could not load its parts (ChunkLoadError)
+# and typed text was not drawn; the three starts after that showed no
+# window. Run 47715964536 went wrong the same way from its 11th start
+# on. ideck-steam.service now runs steam-shm-clean after every stop,
+# each row records what /dev/shm holds (shm_after_stop, shm_running), and
+# the step "steam-shm" fails when a stop leaves more than SHM_LEFT_LIMIT.
 #
 # Each row: a label, what steam.configure gets besides the usual, and
 # whether Linux's file cache is emptied first.
 #
-# The rows of this run are options the installed client really has
-# (steam-options.txt of run 47740656273). Two equal starts differ by up to
-# 2 s, so the set that is hoped to help alternates with plain starts:
-#   quiet: start-up work this client cannot use here. -no-child-update-ui
-#     (no second steam process for the update window), -disablelauncherservice
-#     (steam-runtime-launcher-service is not in the ARM64 client; Steam
-#     starts it, waits 1 s and gives up), -noipv6 (both IPv6 tests time out
-#     at every start), -vrskip (no SteamVR).
-#   nocrashmon, noassert: whether either stops the minidump of the web
-#     helper's assert at every start (dump_uploads).
-#   profile: what -profilestartup writes about Steam's own start.
-QUIET_STEAM = "-no-child-update-ui -disablelauncherservice -noipv6 -vrskip"
-LIGHT_AB = [
-    ("base", {}, False),
-    ("cold", {}, True),
-    ("quiet", {"steam_args": QUIET_STEAM}, False),
-    ("base-2", {}, False),
-    ("quiet-2", {"steam_args": QUIET_STEAM}, False),
-    ("base-3", {}, False),
-    ("quiet-3", {"steam_args": QUIET_STEAM}, False),
-    ("nocrashmon", {"steam_args": "-nocrashmonitor"}, False),
-    ("noassert", {"steam_args": "-noassert"}, False),
-    ("profile", {"steam_args": "-profilestartup"}, False),
-    ("base-again", {}, False),
-]
+# The rows of this run: plain starts, more of them than /dev/shm held
+# before (12), to see the clean-up work.
+LIGHT_AB = ([("base", {}, False), ("cold", {}, True)]
+            + [(f"base-{n}", {}, False) for n in range(2, 16)]
+            + [("base-again", {}, False)])
+# Bytes a stopped Steam may leave in /dev/shm. A running one holds far more;
+# what else the session keeps there is small.
+SHM_LEFT_LIMIT = 16 << 20
 # Seconds a row waits for its window: a start that launches its helper twice
 # took up to 107 s, and one that never shows a window should not take the
 # 15 minutes the first start of a run is given.
 LIGHT_WINDOW_LIMIT_S = 300
 # The typing test runs after these only.
 LIGHT_TYPED = {"base", "base-again"}
+
+
+def failed_steam_steps(steps: list) -> list:
+    """The steps of a boot test that fail it: a restart of Steam without a
+    window ("steam-ab-...") and shared memory left by a stopped Steam."""
+    return [s["step"] for s in steps
+            if not s.get("ok") and (str(s.get("step")).startswith("steam-ab-") or s.get("step") == "steam-shm")]
+
 
 # The compiled form of sp.js is by far the largest entry of the code cache
 # (34 MB; the next one 4.8 MB), and it is there only if the limit let it in.
@@ -1090,6 +1109,15 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 return {}
 
+        def shm() -> dict:
+            """What /dev/shm holds: size, bytes used, number of files and the
+            largest; {} from an agent without that operation (runtimes
+            before 0.1.19)."""
+            try:
+                return agent.request("shm", timeout=30)
+            except Exception:  # noqa: BLE001
+                return {}
+
         def wait_for_window(label: str, t_start: float, limit_s: float):
             """Screenshots about once a second until Steam's sign-in window is up.
             Returns the times of the first drawn frame and of the settled
@@ -1149,6 +1177,8 @@ def main() -> int:
                         break
                     agent.wait_event("__none__", 2)
                 res["stop_s"] = round(time.time() - t_stop, 1)
+                # What the Steam that just stopped left in /dev/shm.
+                res["shm_after_stop"] = shm()
                 if cold:
                     agent.request("mem.drop_caches", timeout=120)
                     res["cold"] = True
@@ -1185,6 +1215,8 @@ def main() -> int:
                         res["top_at_s"] = round(time.time() - t_start, 1)
                         res["top"] = top(f"ab-{label}")
                         res["cpu_60s"] = cpu_average(60)
+                # What this Steam holds there while it runs.
+                res["shm_running"] = shm()
             except Exception as e:  # noqa: BLE001
                 res["error"] = str(e)
             try:
@@ -1333,6 +1365,16 @@ def main() -> int:
                                                                 "webhelper_launches", "dump_uploads", "helper_processes",
                                                                 "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
+            # A stopped Steam must not leave its shared memory behind.
+            left = {k: (v.get("shm_after_stop") or {}).get("used") for k, v in ab.items()}
+            held = {k: (v.get("shm_running") or {}) for k, v in ab.items()}
+            log("steam-shm", {"size": next((h.get("size") for h in held.values() if h.get("size")), None),
+                              "left_after_stop": left,
+                              "used_running": {k: h.get("used") for k, h in held.items()},
+                              "files_running": {k: h.get("files") for k, h in held.items()},
+                              "largest_running": next((h.get("largest") for h in reversed(list(held.values()))
+                                                       if h.get("largest")), None)},
+                ok=all(isinstance(b, int) and b <= SHM_LEFT_LIMIT for b in left.values()))
             jit("after-light-ab")
             if a.perf:
                 # One more start and one more typing test with QEMU sampled on
@@ -1412,7 +1454,13 @@ def main() -> int:
         agent.request("power.off")
         qemu.wait(timeout=180)
         log("shutdown", {"qemu_exit": qemu.returncode})
-        rc = 0
+        # A start of Steam that showed no window, or shared memory left
+        # behind, fails the test: run 47746336937 ended with three starts
+        # without a window and was reported as passed.
+        failed = failed_steam_steps(report["steps"])
+        if failed:
+            log("steam-failed", failed, ok=False)
+        rc = 1 if failed else 0
         for name in traced:
             # The disks are closed now: read Chromium's trace out of them.
             raw = run / f"trace-{name}.json"

@@ -96,6 +96,16 @@ Before each start `steam_prefs.py --light` sets four of Steam's settings for eve
 - A CI run can give Steam extra options of its own (`steam.configure`, `steam_args`; words that start with one dash). The app does not send any. `-cef-disable-breakpad` and `-cef-disable-hang-timeouts` were measured this way and are not used.
 - **Not verified on the iPad.**
 
+## Shared memory left by a stopped Steam (runtime 0.1.19)
+
+Steam and its web helper keep their shared memory as files in `/dev/shm`. A Steam that stops does not remove them, and the next one makes new ones.
+
+- `/dev/shm` is memory. With 4 GiB of RAM it was full after 12 starts of Steam in one session (CI run 47746336937).
+- With it full the web helper did not come up. Steam launched it again every 10 s, the window took 82 s and did not work, and the starts after that showed no window. See [PERFORMANCE](PERFORMANCE.md#steams-shared-memory-fills-devshm-four-more-options-without-gain-ci-2026-12-07).
+- `ideck-steam.service` runs `/usr/lib/ideck/steam-shm-clean` after every stop (`ExecStopPost`), when Steam and everything it started are gone. The script removes the user's own regular files in `/dev/shm` named `u<uid>-…`, the prefix Steam gives its shared memory. Other programs' files stay.
+- The agent operation `shm` reports the size of `/dev/shm`, what is used, and the largest files. The boot test asks at every restart of Steam.
+- Steam restarting itself, as after a client update, does not stop the service. What that leaves is removed at the next stop.
+
 ## Game launch trace (runtime 0.1.15)
 
 On the iPad the game's own code started 50 s after Play, with Linux mostly idle and nothing in Steam's log ([TEST_RESULTS](TEST_RESULTS.md)). `steam_launch_trace.py` runs beside Steam at the lowest priority and looks at new processes every 2 s. When Steam's `reaper SteamLaunch AppId=…` appears it writes a line whenever the chain of programs below it changes, and at least every 10 s:

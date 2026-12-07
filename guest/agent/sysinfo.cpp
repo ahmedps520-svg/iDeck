@@ -13,6 +13,7 @@
 #if defined(__linux__)
 #include <dirent.h>
 #include <sys/klog.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -269,6 +270,41 @@ Json dynamic_status(const std::vector<CpuTimes>& prev, std::vector<CpuTimes>& no
         disks.set("library", std::move(h));
     }
     j.set("disks", std::move(disks));
+    return j;
+}
+
+Json shm_usage(const char* dir, size_t limit) {
+    Json j = Json::object();
+    FsUsage u = fs_usage(dir);
+    if (u.ok) {
+        j.set("size", u.size);
+        j.set("used", u.used);
+    }
+    std::vector<std::pair<uint64_t, std::string>> files;
+#if defined(__linux__)
+    if (DIR* d = opendir(dir)) {
+        while (dirent* e = readdir(d)) {
+            struct stat st;
+            // lstat: a link in a directory anyone can write to is not followed.
+            if (lstat((std::string(dir) + "/" + e->d_name).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            // Blocks, not length: a sparse file holds less than its length.
+            files.emplace_back(static_cast<uint64_t>(st.st_blocks) * 512, e->d_name);
+        }
+        closedir(d);
+    }
+#endif
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first > b.first : a.second < b.second;
+    });
+    j.set("files", static_cast<long long>(files.size()));
+    Json largest = Json::array();
+    for (size_t i = 0; i < files.size() && i < limit; ++i) {
+        Json f = Json::object();
+        f.set("name", files[i].second);
+        f.set("bytes", files[i].first);
+        largest.push(std::move(f));
+    }
+    j.set("largest", std::move(largest));
     return j;
 }
 

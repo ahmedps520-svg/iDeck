@@ -16,6 +16,8 @@ User=deck
 Group=deck
 Type=simple
 ExecStart=/usr/lib/ideck/ideck-steam-launch
+# Steam leaves its shared memory in /dev/shm at every stop; see the script.
+ExecStopPost=/usr/lib/ideck/steam-shm-clean
 # Steam exits normally when the user quits it; the app offers to restart.
 # After a crash (seen on the iPad: SIGSEGV 2.5 min after start, build 30)
 # it comes back after 5 s; the start limit below still stops a loop.
