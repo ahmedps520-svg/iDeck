@@ -331,6 +331,118 @@ A host profile of QEMU (`perf`, run 47667470059) while Steam restarts and while 
 - **Steam did not get faster by it.** Booted on one machine with the per-process caches on and off, twice each: window after 61.5 and 61.7 s against 61.8 and 59.9 s; typing 34.1 and 32.6 against 34.3 and 39.6 CPU-seconds (run 47674005137). With the larger caches: 33.0 and 32.9 s against 33.2 and 31.9 s; 21.8 and 22.6 against 26.4 and 22.7 CPU-seconds (run 47674008655).
 - The app does not switch them on. The tables and what the patches do are in [CPU_ENGINE](CPU_ENGINE.md#branch-targets-the-jump-cache-measured-in-ci-not-switched-on).
 
+## What Steam's web helper does: Chromium's own trace (CI, 2026-12-07)
+
+Steam's UI is Chromium (CEF, Chrome 126, V8 12.6). Chromium can record what each of its threads does. The boot test can now make it do so (`runtime.yml`, input `steam_trace`; `TRACES` in `tools/ideck_host.py`):
+
+- Steam is restarted with `--trace-startup=<categories> --trace-startup-file=/home/deck/ideck-trace-<name>.json --trace-startup-duration=<seconds> --trace-startup-format=json`. The switches reach `steamwebhelper` the way every extra switch does (`steam.configure`, `webhelper_args`).
+- Chromium writes the file itself. After the shutdown the harness reads it out of the data disk image with `debugfs`, without mounting anything, and keeps it as `trace-<name>.json.gz` in the boot test's artifact.
+- The file opens in Chrome's `chrome://tracing` and in the Perfetto UI. The scripts used for the tables below read the JSON directly.
+
+**The CPU profiler changes what it measures.** With the category `disabled-by-default-v8.cpu_profiler` V8 reports every function it compiles or takes from its cache to the profiler and works out source positions for it. On one machine (run 47697252810):
+
+| Start | Sign-in window after |
+|---|---|
+| not traced, four times | 50.2 to 54.7 s |
+| traced with the profiler, twice | 118.9 and 125.0 s |
+
+In the profiled traces script compilation alone adds up to 59 s, more than a whole normal start. A profiled trace tells which JavaScript functions run. It does not tell how long compilation takes, and the first reading of it here ("21 of 47 s of a start are script compilation", run 47692708871) was wrong for that reason. Traces that are timed leave the profiler out.
+
+**Typing into the sign-in form is partly a quirk of that page** (run 47692708871, profiled, 150 letters in 16 s):
+
+- The page's main thread was busy 89% of the time: JavaScript 41%, tasks without a name 12%, event dispatch 8%, layout 6%.
+- The page was drawn 292 times, 18 times per second.
+- The JavaScript functions with the most time are the ones that build a QR code (`getLostPoint`, and the arithmetic under it). Steam's sign-in window shows a QR code and builds it again for every typed letter.
+- So the typing test measures layout and drawing of a form plus a QR code per letter. It is still the same work before and after a change, which is what it is used for, but it says little about the library.
+
+**What a start loads** (the same in four traced starts of two runs):
+
+| Script | JavaScript | What V8 does with it at a start |
+|---|---|---|
+| `sp.js` | 16.2 MB | compiles all of it and builds a 37.9 MB cache of the result, at every start |
+| `libraries~e8c5e5be4.js` | 2.8 MB | takes 4.8 MB of compiled code from Chromium's code cache |
+| `libraries~00299a408.js` | 0.7 MB | takes 1.2 MB from the cache |
+| `library.js` | 0.5 MB | takes 1.6 MB from the cache |
+| three localization files | 1.2 MB | take 2.4 MB from the cache |
+
+- A browser normally compiles a function when it is first called. Steam's pages run with Chromium's setting "compile everything and cache it": in Chromium 126 a full ("eager") compile comes from that setting only (`kFullCodeWithoutHeatCheck` in `v8_code_cache.cc`).
+- For `sp.js` the cache was never used. Every one of these starts compiled it in full and built the 37.9 MB cache again. The next section has the reason and the change.
+- **`--v8-cache-options=none` does nothing here** (run 47697252810): the window came after 50.2 and 51.6 s with it, 54.7 and 51.7 s without, and typing cost 38.6 and 38.1 against 38.0 and 38.3 CPU-seconds. The switch was on the browser process's command line, and the trace of that start still shows the three scripts taking their code from the cache. In Chromium's own source the switch would stop exactly that, so Steam's build sets the option itself.
+
+## Steam's main script is kept compiled: Chromium's cache limit (CI, 2026-12-07, runtime 0.1.17)
+
+**Why the compiled code was thrown away.** From Chromium 126's source:
+
+- One entry of a disk cache may be an eighth of the cache's limit at most (`kMaxFileRatio` in `net/disk_cache/simple/simple_backend_impl.cc`).
+- Without a switch the limit follows the free space of the disk (`PreferredCacheSizeInternal` in `net/disk_cache/cache_util.cc`):
+
+| Free space on the disk | Limit of one cache | Largest entry |
+|---|---|---|
+| 0.8 to 2 GiB | 80 to 200 MiB | 10 to 25 MiB |
+| 2 to 19.5 GiB | 200 MiB | 25 MiB |
+| above 19.5 GiB | 1% of it, 320 MiB at most | 25 to 40 MiB |
+
+- The compiled form of `sp.js` is 34,352,000 bytes on disk (32.8 MiB; the profiled traces above made 37.9 MB of it). Chromium's own limit lets that in from about 26 GiB of free space.
+- CI's data disk is 24 GB. The iPad's is 24 GiB at first, 8 GiB on a nearly full iPad, and grows in steps when it is 85% full (`core/src/storage.cpp`). So on both the script was compiled at every start and its code thrown away. On a PC with a large disk it is kept.
+
+**Measured** with `--disk-cache-size` added to `steamwebhelper` (run 47708045298, one machine, 4 vCPUs, software-drawn UI). The time is from the start request to the settled sign-in window. Jump lookups are QEMU's count for that start: how much guest code ran, whatever the speed of the machine.
+
+| Start, in this order | Switch | Window | Jump lookups |
+|---|---|---|---|
+| `base` | none | 28.6 s | 943 million |
+| `big` (compiles and keeps the code) | 1 GiB | 27.1 s | 959 million |
+| `big-again` | 1 GiB | 19.5 s | 659 million |
+| `big-third` | 1 GiB | 20.9 s | 656 million |
+| `cold-big` (Linux's file cache emptied) | 1 GiB | 27.2 s | 687 million |
+| `none` | 1 byte | 17.9 s | 655 million |
+| `none-again` | 1 byte | 19.4 s | 661 million |
+| `rewarm` | none | 17.9 s | 645 million |
+| `cold` (file cache emptied) | none | 25.5 s | 668 million |
+| `base-again` | none | 18.0 s | 657 million |
+
+- **A warm start took 17.9 to 20.9 s instead of 27.1 to 28.6 s**, about a third less. Earlier runs on machines as fast had 25.5 to 28.6 s warm.
+- **A start with nothing in memory took 25.5 and 27.2 s.** Earlier runs on machines as fast had 33.2 and 34.6 s.
+- **About 30% less guest code runs.** Every start of the six runs before this one counted 934 to 1,043 million jump lookups, on fast and slow machines. With the entry in the cache it is 645 to 687 million.
+- **The entry stays once it is in.** Chromium checks the size when it writes an entry, not when it reads one. The starts without the switch after `big` took the code from the cache too, and a limit of one byte did not remove it. That is why the rows after `big-third` say nothing about a cache that is switched off.
+- Three traces without the profiler in the same run show `sp.js` taken from the cache each time: 1.0 s on a helper thread to read the code, then 1.5 s to run the script.
+- Typing 150 letters cost 28.7, 25.2 and 28.4 CPU-seconds. The cache has no part in it.
+- After the run Steam's whole cache folder (`config/htmlcache`) held 228 files and 59.5 MB. The code cache's entries: 34.4 MB, 4.8 MB, 1.7 MB, 1.6 MB, 1.2 MB and smaller ones.
+
+**What is left of a start** (trace `start-big`, no profiler; the web helper starts 3 to 4 s after the start request, and the trace begins there):
+
+| Seconds of the trace | The page's main thread |
+|---|---|
+| 0 to 2 | not started yet; the browser process sets itself up |
+| 2 to 4 | 40% busy: loads the first page |
+| 4 to 6 | 83%: reads the scripts, parses the 2.8 MB style sheet |
+| 6 to 12 | 98%: runs Steam's JavaScript, which builds the window; layout |
+| 11.2 and 11.8 | first paint, and the paint Chromium calls meaningful |
+| from 13 | idle |
+
+About 8.7 s of one thread's work, nearly all of it running Steam's JavaScript and laying out the page. The other threads have little to do, so more vCPUs would not shorten it.
+
+**Default from runtime 0.1.17:** `steam-path/taskset` gives `steamwebhelper` `--disk-cache-size=536870912`.
+
+- 512 MiB for each of the two caches (pages, and compiled code), so one entry may be 64 MiB: room for a main script nearly twice the size.
+- The caches may grow to 512 MiB each instead of 200 MiB. They held 59.5 MB after the test.
+- The first start after the runtime update compiles the script once more and keeps the code. The starts after it take it from the cache.
+- The switch comes after Steam's own switches. A CI run's extra switches (`webhelper_args`) come after it, so `--disk-cache-size=0` gives Chromium's own limit back.
+- The boot test now lists Steam's cache folder after every run that saw the window (`steam-htmlcache-files.txt`, `htmlcache` in `report.json`) and marks the step failed if the code cache has no entry of 16 MiB or more.
+
+**The release run agrees** (run 47715513817, runtime 0.1.17 as published, a slower machine: Linux up in 20.7 s). Here the switch was on from Steam's very first start, the one that installs it.
+
+| | This run | Six earlier runs on machines as slow (Linux up in 20.4 to 22.6 s) |
+|---|---|---|
+| Warm start | 33.4 and 31.8 s | 50.2 to 56.4 s |
+| Start with an empty file cache | 42.8 s | 57.8 to 67.0 s |
+| Jump lookups in a warm start | 667 and 673 million | 977 to 1,007 million |
+| Typing 150 letters | 38.6 and 36.5 CPU-seconds | 38.0 to 38.9 |
+
+- `--disk-cache-size=536870912` was on the browser process's command line in every start.
+- After the run the code cache held the 34,352,000-byte entry, and the whole cache folder 231 files and 59.4 MB.
+
+**Not measured:** anything on the iPad. Whether the library after sign-in gains as well is not known either: it loads the same script, and CI has no account to sign in with.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

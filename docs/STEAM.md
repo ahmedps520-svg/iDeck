@@ -74,6 +74,17 @@ Before each start `steam_prefs.py --light` sets four of Steam's settings for eve
 - **Not verified.** CI has no account, so whether Steam reads the two new keys as written is not known. The first start after the update logs what Steam had stored, for example `steam_prefs: light settings written (… Accessibility/ReduceMotion was absent, news/NotifyAvailableGames was 1)`. A value Steam wrote itself confirms the place.
 - Switch: Settings › Steam › Light Steam settings (builds up to 46 call it "Light library").
 
+## Chromium's cache limit (runtime 0.1.17)
+
+`steam-path/taskset` starts `steamwebhelper` with `--disk-cache-size=536870912` after Steam's own switches.
+
+- Steam's pages make Chromium compile every script in full and keep the result in its code cache (`config/htmlcache/Default/Code Cache/js`). For Steam's main script, `sp.js` (16 MB), that is 34 MB of compiled code.
+- Chromium keeps no cache entry larger than an eighth of the cache's limit, and it works the limit out from the free space of the disk. Below about 26 GiB free the 34 MB do not fit. The script was then compiled in full at every start.
+- With a limit of 512 MiB one entry may be 64 MiB.
+- In CI the sign-in window was up in 17.9 to 20.9 s instead of 27.1 to 28.6 s once the code was in the cache ([PERFORMANCE](PERFORMANCE.md#steams-main-script-is-kept-compiled-chromiums-cache-limit-ci-2026-12-07-runtime-0117)).
+- The first start after the update is as slow as before: it compiles the script and stores the code. No app build is needed; the switch comes with the runtime.
+- **Not verified on the iPad.**
+
 ## Game launch trace (runtime 0.1.15)
 
 On the iPad the game's own code started 50 s after Play, with Linux mostly idle and nothing in Steam's log ([TEST_RESULTS](TEST_RESULTS.md)). `steam_launch_trace.py` runs beside Steam at the lowest priority and looks at new processes every 2 s. When Steam's `reaper SteamLaunch AppId=…` appears it writes a line whenever the chain of programs below it changes, and at least every 10 s:

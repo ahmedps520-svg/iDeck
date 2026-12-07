@@ -834,6 +834,90 @@ Not verified:
 - Whether the four kernel parameters change anything a person notices: in CI
   they made single kernel operations cheaper and left Steam's start as it was.
 
+### CI, 2026-12-07: Chromium's trace of Steam's start, and its cache limit
+
+Three boot tests of an unpublished 0.1.17 image (4 vCPUs, software-drawn Steam
+UI, 1 GiB TCG cache, engine options on). Tables and reasoning are in
+[PERFORMANCE](PERFORMANCE.md#what-steams-web-helper-does-chromiums-own-trace-ci-2026-12-07).
+
+Run 47692708871 (commit 9345713): Chromium traced itself during a start and
+during the typing test; the files were read out of the disk image after the
+shutdown.
+- The sign-in page builds its QR code again for every typed letter; its main
+  thread was busy 89% of the time while 150 letters went in.
+- `sp.js` (16.2 MB) was compiled in full and a 37.9 MB cache made of it. The
+  compile times of this trace are not those of a normal start, see the next
+  run.
+
+Run 47697252810 (commit 9c380f1, a slower machine: Linux up in 22.6 s):
+- `--v8-cache-options=none`: window after 50.2 and 51.6 s, against 54.7 and
+  51.7 s without it. Typing 38.6 and 38.1 against 38.0 and 38.3 CPU-seconds.
+  The switch was on the browser's command line and the trace still showed
+  scripts taken from the cache.
+- Two starts traced with V8's CPU profiler took 118.9 and 125.0 s. The
+  profiler slows compilation several times over, so the earlier reading "21
+  of 47 s of a start are script compilation" was wrong.
+
+Run 47708045298 (commit a49d74b, Linux up in 16.2 s, Steam's window 381.6 s
+after the boot):
+- Steam restarts in this order: 28.6 s without a switch, 27.1 s with
+  `--disk-cache-size=1073741824`, then 19.5 and 20.9 s with it, 27.2 s with it
+  and an empty file cache, 17.9 and 19.4 s with a limit of one byte, 17.9 s
+  without a switch, 25.5 s without one and an empty file cache, 18.0 s
+  without one. The window was drawn after every start and the switch was on
+  the command line where one was set.
+- Typing 150 letters: 28.7, 25.2 and 28.4 CPU-seconds, text drawn each time.
+- Three starts traced without the profiler (21.0, 19.5 and 19.5 s): `sp.js`
+  came from the code cache in all three.
+- The cache folder after the run: 228 files, 59.5 MB, with one code cache
+  entry of 34,352,000 bytes.
+
+On this PC for commit 4ad8396, which makes a 512 MiB limit the launcher's
+default: `tools/tests` passed, guest Python 47 tests (12 skipped on Windows,
+among them the two that run the launcher's `taskset`).
+
+Not verified:
+- Anything on the iPad. Its data disk is small enough for the script to have
+  been compiled at every start there too, but nobody has looked.
+- The library after sign-in. CI has no account.
+- A start with nothing cached at all. The one-byte limit did not empty the
+  cache, so those rows measured a full cache.
+
+### Linux runtime 0.1.17: published (run 47715513817, 2026-12-07)
+
+Commit 4ad8396. Release `runtime-0.1.17`; `runtime-latest/manifest.json` names
+0.1.17. The app installs it from Runtime › Check for Runtime Update; no new app
+build is needed for it.
+
+What is new in the image:
+- `steam-path/taskset` starts Steam's web helper with
+  `--disk-cache-size=536870912`, so Chromium keeps the compiled form of
+  Steam's main script between starts ([STEAM](STEAM.md#chromiums-cache-limit-runtime-0117)).
+
+Boot test (4 vCPUs, software-drawn Steam UI, 1 GiB TCG cache; QEMU with engine
+patches 0001 to 0004 and the options the app sets):
+- Linux up in 20.7 s (one of the slower CI machines). Steam installed itself
+  and showed its window 538.9 s after the boot.
+- Steam restarts: window after 33.4 and 31.8 s with a warm file cache, 42.8 s
+  with an empty one. Runtime 0.1.16's release run, on a machine as slow, had
+  53.2 and 54.7 s, and 65.6 s.
+- The switch was on the browser process's command line in all three starts.
+  The code cache held one entry of 34,352,000 bytes after the run.
+- Typing 150 letters: 38.6 and 36.5 CPU-seconds, text drawn both times.
+- `fpcheck`: 189 patterns and the mixed sequences equal to hardware.
+- Provisioning ends as "failed" as in every CI run (14 of 17 self-test checks:
+  no GPU, no sound device).
+- `ci.yml` run 47715513727 passed for the same commit. Its Linux job runs the
+  two tests that start the launcher's `taskset` with a stand-in web helper.
+
+Not verified:
+- Anything on the iPad. Build 46 has not been started there, and runtimes
+  0.1.15, 0.1.16 and 0.1.17 have not been installed there.
+- The first Steam start after the update on an existing installation. It
+  should compile the script once more and store the code; CI only ever
+  starts from a new installation.
+- The library after sign-in.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
