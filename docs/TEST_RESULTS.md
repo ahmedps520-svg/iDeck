@@ -1040,10 +1040,36 @@ restart rows. Linux up in 21.1 s; Steam's window 598.0 s after the boot.
   restarts without a window.
 - `ci.yml` run 47746337246 passed for the same commit.
 
-Written after it, not yet run: `steam-shm-clean` after every stop of Steam,
-the agent operation `shm`, the boot test step `steam-shm`, and a failed boot
-test for a restart without a window
+Written after it: `steam-shm-clean` after every stop of Steam, the agent
+operation `shm`, the boot test step `steam-shm`, and a failed boot test for
+a restart without a window
 ([PERFORMANCE](PERFORMANCE.md#steams-shared-memory-fills-devshm-four-more-options-without-gain-ci-2026-12-07)).
+
+### CI, 2026-12-07: 22 starts of Steam in one session with the clean-up (run 47759677488)
+
+Commit b9376b1, version 0.1.19 not published, quick Steam test with 17
+plain restart rows. Linux up in 20.9 s; Steam's window 567.7 s after the
+boot.
+
+- 20 restarts of Steam, a window in each: 30.3 to 36.4 s with a warm file
+  cache (16 rows), 39.7 s with an empty one, 34.9 s for the sampled start,
+  71.7 s with zink, 36.5 s back at the default.
+- One launch of the web helper in each of the 22 starts. No "Less than 64MB
+  of free space" in Chromium's log, no "Restart webhelper process" in
+  Steam's.
+- `/dev/shm`: 2,053,922,816 bytes. After each of the 20 stops: 0 bytes in 0
+  files. With Steam running: 82 to 344 MB in 12 to 22 files named
+  `u1000-Shm_…` and `u1000-ValveIPCSharedObj-Steam`.
+- Typing 150 letters after the first and after the last row: 37.6 and 38.9
+  CPU-seconds, text drawn both times. Launcher: 0.41 to 1.06 s.
+- Provisioning ends as "failed" as in every CI run (no GPU, no sound device).
+- `ci.yml` run 47759663573 passed for the same commit, with the script's
+  tests that only run on Linux.
+
+Not verified:
+- Anything on the iPad.
+- A stop of Steam while a game runs, and Steam restarting itself more than
+  once in a session.
 
 ### iOS app builds (`ios.yml`)
 

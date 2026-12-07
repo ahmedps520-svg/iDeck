@@ -581,14 +581,33 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 | 14th (plain, QEMU sampled on the host) | 13 launches of the web helper, 10 s apart, then "Timed out waiting for webhelper init", and Steam ended. systemd started it three more times; each ended after 20 s. No window |
 | The two rows after it | Four starts each, until the start limit; every one ended after 20 s. No window |
 
-- **The cause is `/dev/shm`.** Chromium's log of the 13th start says "Less than 64MB of free space in temporary directory for shared memory files: 56", and "3" for the second helper. `/dev/shm` is memory. By Linux's default it may take half of the RAM, about 2 GiB here; its size was not read out in this run.
+- **The cause is `/dev/shm`.** Chromium's log of the 13th start says "Less than 64MB of free space in temporary directory for shared memory files: 56", and "3" for the second helper. `/dev/shm` is memory. By Linux's default it may take half of the RAM; the next run read its size as 2,053,922,816 bytes.
 - Steam and its web helper keep their shared memory as files there, and a stopped Steam leaves them. 12 starts filled it.
 - The V8 run (47715964536) went wrong in the same way from its 11th start on: second helper launches, windows after 90 to 107 s, then none. Its Chromium log was not kept, so the cause there is inferred from this run.
 - The three runs with 8 to 12 starts had no such line in Chromium's log and one helper launch per start.
 
-**What it means on the iPad:** one session of the app starts Steam once, and more often only when Steam is restarted from the app, when a Steam switch in Settings is changed, or after a crash. Each of those starts left its shared memory behind until the VM was shut down, and that memory was no longer free for games. How much one start leaves is measured in the next run; from this one it would be about 160 MB (2 GiB in 12 starts), if `/dev/shm` has the default size.
+**What it means on the iPad:** one session of the app starts Steam once, and more often only when Steam is restarted from the app, when a Steam switch in Settings is changed, or after a crash. Each of those starts left its shared memory behind until the VM was shut down, and that memory was no longer free for games. In this run that was about 165 MB a start on average (2,054 MB, less the 56 MB still free, in 12 starts and the beginning of the 13th). Whether a session on the iPad ever came to the point where Steam's start broke is not known.
 
-**The change (runtime 0.1.19, not yet run):** `ideck-steam.service` runs `steam-shm-clean` after every stop of Steam ([STEAM](STEAM.md#shared-memory-left-by-a-stopped-steam-runtime-0119)). The boot test records what `/dev/shm` holds at every restart, and it fails when a stopped Steam leaves more than 16 MB there or when a restart shows no window. Until now a run with such starts was reported as passed, as this one was.
+**The change (runtime 0.1.19):** `ideck-steam.service` runs `steam-shm-clean` after every stop of Steam ([STEAM](STEAM.md#shared-memory-left-by-a-stopped-steam-runtime-0119)). The boot test records what `/dev/shm` holds at every restart, and it fails when a stopped Steam leaves more than 16 MB there or when a restart shows no window. Until now a run with such starts was reported as passed, as this one was.
+
+**The check (run 47759677488, commit b9376b1, 2026-12-07):** the same test with 17 plain restart rows, so 22 starts of Steam in one session against the 12 that filled `/dev/shm` before. Linux up in 20.9 s.
+
+| | Result |
+|---|---|
+| Starts of Steam in the session | 22 (the first start is two, Steam restarts itself after its update), one launch of the web helper in each |
+| Restarts with a window | 20 of 20: the 17 rows, the sampled one, the zink one and the one back to the default |
+| Window, 16 restarts with a warm file cache | 30.3 to 36.4 s; 655 to 685 million jump lookups |
+| Window, empty file cache | 39.7 s |
+| `/dev/shm` after each of the 20 stops | 0 bytes in 0 files |
+| `/dev/shm` with Steam running, a minute after its start | 82 to 344 MB in 12 to 22 files |
+| "Less than 64MB of free space" in Chromium's log | 0 lines (3 in the run before) |
+| "Restart webhelper process" in Steam's log | 0 lines |
+| Typing 150 letters, after the first and after the last row | 37.6 and 38.9 CPU-seconds, text drawn both times |
+
+- The files are named `u1000-Shm_<8 hex digits>` and `u1000-ValveIPCSharedObj-Steam`, so the prefix the script looks for is the right one.
+- **The first restart is as fast as the 17th.** Nothing builds up over the session any more.
+- **What a running Steam holds** is nearly all in files of 26,218,496 bytes each: 2 to 12 of them, a different number in starts that are otherwise the same. That is the size of a picture of 2560 × 2560 points at 4 bytes plus one page of 4096 bytes; the screen is 1280 × 720 and only the sign-in window is open. What Steam uses them for was not looked at.
+- **Not measured:** how much one stop leaves without the clean-up (a stopped Steam leaves what it held, so 82 to 344 MB by the numbers above), the library after sign-in, and anything on the iPad.
 
 ## Logged on the iPad from build 34
 

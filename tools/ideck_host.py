@@ -476,16 +476,18 @@ def parse_jit_info(text: str) -> dict:
 # each row records what /dev/shm holds (shm_after_stop, shm_running), and
 # the step "steam-shm" fails when a stop leaves more than SHM_LEFT_LIMIT.
 #
+# With the clean-up (run 47759677488, 17 plain rows): 22 starts of Steam
+# in the session, one helper launch and a window in each, windows of 30.3
+# to 36.4 s. /dev/shm (2,053,922,816 bytes, half of the RAM) held 0 bytes
+# in 0 files after each of the 20 stops. A running Steam held 82 to 344 MB
+# there a minute after its start, nearly all of it in 2 to 12 files
+# "u1000-Shm_<8 hex digits>" of 26,218,496 bytes each.
+#
 # Each row: a label, what steam.configure gets besides the usual, and
 # whether Linux's file cache is emptied first.
-#
-# The rows of this run: plain starts, more of them than /dev/shm held
-# before (12), to see the clean-up work.
-LIGHT_AB = ([("base", {}, False), ("cold", {}, True)]
-            + [(f"base-{n}", {}, False) for n in range(2, 16)]
-            + [("base-again", {}, False)])
-# Bytes a stopped Steam may leave in /dev/shm. A running one holds far more;
-# what else the session keeps there is small.
+LIGHT_AB = [("base", {}, False), ("cold", {}, True), ("base-again", {}, False)]
+# Bytes a stopped Steam may leave in /dev/shm. A running one holds 82 to
+# 344 MB; nothing else in the session keeps anything there.
 SHM_LEFT_LIMIT = 16 << 20
 # Seconds a row waits for its window: a start that launches its helper twice
 # took up to 107 s, and one that never shows a window should not take the

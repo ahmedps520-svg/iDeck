@@ -102,9 +102,11 @@ Steam and its web helper keep their shared memory as files in `/dev/shm`. A Stea
 
 - `/dev/shm` is memory. With 4 GiB of RAM it was full after 12 starts of Steam in one session (CI run 47746336937).
 - With it full the web helper did not come up. Steam launched it again every 10 s, the window took 82 s and did not work, and the starts after that showed no window. See [PERFORMANCE](PERFORMANCE.md#steams-shared-memory-fills-devshm-four-more-options-without-gain-ci-2026-12-07).
-- `ideck-steam.service` runs `/usr/lib/ideck/steam-shm-clean` after every stop (`ExecStopPost`), when Steam and everything it started are gone. The script removes the user's own regular files in `/dev/shm` named `u<uid>-…`, the prefix Steam gives its shared memory. Other programs' files stay.
+- `ideck-steam.service` runs `/usr/lib/ideck/steam-shm-clean` after every stop (`ExecStopPost`), when Steam and everything it started are gone. The script removes the user's own regular files in `/dev/shm` named `u<uid>-…`, the prefix Steam gives its shared memory (`u1000-Shm_…` and `u1000-ValveIPCSharedObj-Steam` in CI). Other programs' files stay.
 - The agent operation `shm` reports the size of `/dev/shm`, what is used, and the largest files. The boot test asks at every restart of Steam.
 - Steam restarting itself, as after a client update, does not stop the service. What that leaves is removed at the next stop.
+- **Measured in CI (run 47759677488):** 22 starts of Steam in one session, a window and one launch of the web helper in each. After each of the 20 stops `/dev/shm` held 0 bytes. A running Steam held 82 to 344 MB there.
+- **Not verified on the iPad.**
 
 ## Game launch trace (runtime 0.1.15)
 
