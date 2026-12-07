@@ -443,6 +443,28 @@ About 8.7 s of one thread's work, nearly all of it running Steam's JavaScript an
 
 **Not measured:** anything on the iPad. Whether the library after sign-in gains as well is not known either: it loads the same script, and CI has no account to sign in with.
 
+## Three V8 settings for Steam's JavaScript: no gain (CI, 2026-12-07)
+
+With the script taken from the cache, what is left of a start is mostly Steam's JavaScript running, and typing is JavaScript too. Run 47715964536 tried three settings of V8 12.6 that change how JavaScript runs (one machine, Linux up in 23.7 s):
+
+| `--js-flags=` | What it changes | Window | Typing 150 letters | Jump lookups in the start |
+|---|---|---|---|---|
+| none | | 34.8 s | 36.6 CPU-s | 677 million |
+| `--no-flush-bytecode` | V8 keeps the bytecode of functions that did not run for six garbage collections, instead of compiling them again when they are called | 33.3 s | 36.4 CPU-s | 678 million |
+| `--always-sparkplug` | machine code from the baseline compiler at once, no interpreter first | 34.9 s | 37.4 CPU-s | 676 million |
+| `--invocation-count-for-maglev=100` | the first optimizing compiler after 100 calls of a function instead of 400 | 31.9 s | 36.7 CPU-s | 673 million |
+
+- **None is used.** Two equal starts on one machine differ by 1.6 s in the release run above, and typing by 2 CPU-seconds. The amount of guest code that ran is the same in all four.
+- **V8 takes nothing from a code cache made with other flags.** The start after each change of `--js-flags` compiled everything again: 56 to 58 s, and 87 s with `--always-sparkplug`, which also makes baseline code for all of it. Each row above is the start after that one.
+- **Old entries stay in the cache.** Chromium stores the compiled code under a checksum of its bytes, and the copy made with other flags is not removed. After four sets of flags the code cache held 178 MB, four copies of everything. A Steam client update that changes `sp.js` does the same once. The cache's limit of 512 MiB clears the oldest.
+
+**The end of that run is not usable, and not explained.** From the start with an emptied file cache on, Steam launched its web helper a second time 10 s after the first. The window then took 107 and 90 s in the next two starts, the Zink check never drew a window (13 launches, 10 s apart), and the start after it did not come up.
+
+- Steam does this when its web helper does not come up in time. It happened once before, in runtime 0.1.16's release run, in the start after the Zink check.
+- It did not happen in the two runs with the launcher's switch alone (47708045298 with 15 starts, 47715513817 with 5), and not in the iPad's logs: in the four Steam starts kept from builds 30 to 42 the helper was launched once, 1.5 to 5.1 s after Steam's own start.
+- This run was on the slowest kind of CI machine, had changed V8's flags six times, and QEMU's translation buffer was 95% full by then (it is emptied and everything translated again when it fills). Which of these it was is not known.
+- The boot test now records the launches of the web helper for every start (`webhelper_launches`) and keeps Steam's own log files (`steamlog-*` in the artifact), so the next time it happens there is more to read than the journal.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

@@ -918,6 +918,27 @@ Not verified:
   starts from a new installation.
 - The library after sign-in.
 
+### CI, 2026-12-07: three V8 settings (run 47715964536)
+
+Commit f10fcc4, an unpublished 0.1.18 image that is 0.1.17 with other test
+rows. Linux up in 23.7 s, Steam's window 570.5 s after the boot. Table in
+[PERFORMANCE](PERFORMANCE.md#three-v8-settings-for-steams-javascript-no-gain-ci-2026-12-07).
+
+- `--js-flags=--no-flush-bytecode`, `--always-sparkplug` and
+  `--invocation-count-for-maglev=100`: window after 33.3, 34.9 and 31.9 s
+  against 34.8 s without, typing 36.4, 37.4 and 36.7 against 36.6
+  CPU-seconds, text drawn each time. None is used.
+- The start after each change of the flags compiled everything again (57.8,
+  86.7, 57.8 and 56.2 s). The code cache held 178 MB at the end.
+- **Failed part.** From the start with an emptied file cache on (47.2 s),
+  Steam launched its web helper twice per start. The next starts took 106.6
+  and 89.8 s, the typing test after them found no text drawn, the Zink check
+  showed no window in its time, and neither did the start after it. The
+  cause is not known. Runs 47708045298 and 47715513817, with the launcher's
+  switch alone, had one launch per start and no such start.
+- In the iPad's logs kept in `dist/device-logs` (builds 30 to 42, four Steam
+  starts) the web helper was launched once per start.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |

@@ -299,6 +299,26 @@ class BootAb(unittest.TestCase):
         self.assertEqual(h.steam_service_starts(journal), [61.506944, 145.221645])
         self.assertEqual(h.steam_service_starts(""), [])
 
+    def test_webhelper_launches_of_the_newest_start(self):
+        # Run 47715964536: one launch in a normal start, a second one 10 s
+        # after the first in the start with an empty file cache.
+        one = ("[ 2150.559424] ideck ideck-steam-launch[2905]: [2026-12-07 00:04:10] Startup - updater built Nov 13\n"
+               "[ 2153.855110] ideck ideck-steam-launch[2952]: setting LIBGL_KOPPER_DISABLE=true for steamwebhelper"
+               " to get store working properly\n")
+        two = ("[ 2315.258003] ideck ideck-steam-launch[3161]: [2026-12-07 00:06:55] Startup - updater built Nov 13\n"
+               "[ 2320.407765] ideck ideck-steam-launch[3208]: setting LIBGL_KOPPER_DISABLE=true for steamwebhelper"
+               " to get store working properly\n"
+               "garbage for steamwebhelper to get store working\n"
+               "[ 2330.615620] ideck ideck-steam-launch[3337]: setting LIBGL_KOPPER_DISABLE=true for steamwebhelper"
+               " to get store working properly\n")
+        self.assertEqual(h.webhelper_launches(one), [3.3])
+        self.assertEqual(h.webhelper_launches(one + two), [5.1, 15.4])
+        self.assertEqual(h.webhelper_launches(two + one), [3.3])
+        self.assertEqual(h.webhelper_launches(""), [])
+        # A launch line before any start line belongs to a start that is
+        # not in this part of the journal.
+        self.assertEqual(h.webhelper_launches(one.splitlines()[1]), [])
+
 
 class SteamWindowSettled(unittest.TestCase):
     def test_static_page_settles(self):

@@ -267,6 +267,27 @@ def steam_service_starts(journal: str) -> list:
     return out
 
 
+def webhelper_launches(journal: str) -> list:
+    """Seconds after the newest start of the Steam client at which it
+    launched its web helper. Valve's steamwebhelper.sh prints one line per
+    launch. More than one entry: Steam started the helper again, which it
+    does about 10 s after a launch that did not come up (seen on the slowest
+    CI machines; the times of such a start are not those of a normal one)."""
+    began, out = None, []
+    for ln in journal.splitlines():
+        if not (ln.startswith("[") and "]" in ln):
+            continue
+        try:
+            t = float(ln[1:ln.index("]")])
+        except ValueError:
+            continue
+        if "Startup - updater built" in ln:
+            began, out = t, []
+        elif "for steamwebhelper to get store working" in ln and began is not None:
+            out.append(round(t - began, 1))
+    return out
+
+
 def parse_jit_info(text: str) -> dict:
     """Numbers from QEMU's `info jit` (QMP x-query-jit): how full the TCG
     code buffer is, how many translation blocks exist, and how often the
@@ -336,40 +357,33 @@ def parse_jit_info(text: str) -> dict:
 #     start; 934 to 1043 million in every start of the six runs before.
 # The first start of a run fills the cache, so every row here has it.
 #
-# Now: with the script taken from the cache, what is left of a start is
-# Steam's JavaScript running (about 4 of 8.7 s of the page's main thread),
-# and typing is JavaScript too. Three V8 settings that change how it runs
-# (flags of V8 12.6, src/flags/flag-definitions.h):
-#   --no-flush-bytecode   V8 drops the bytecode of functions that did not
-#                         run for six garbage collections and compiles them
-#                         again from the source when they are called. Steam's
-#                         pages got all of it compiled on purpose.
-#   --always-sparkplug    machine code from the baseline compiler for every
-#                         function at once, instead of the interpreter until
-#                         a function has run a few times. An interpreter is
-#                         one computed jump per instruction, the most
-#                         expensive thing there is for QEMU.
-#   --invocation-count-for-maglev=100   the first optimizing compiler after
-#                         100 calls of a function instead of 400.
-# V8 takes nothing from a code cache made with other flags, so each set has
-# a start that fills the cache ("-fill") before the one that is measured.
-V8_KEEP = "--js-flags=--no-flush-bytecode"
-V8_BASELINE = "--js-flags=--always-sparkplug"
-V8_MAGLEV = "--js-flags=--invocation-count-for-maglev=100"
+# Measured after that and not better, with the script taken from the cache
+# (run 47715964536; flags of V8 12.6, src/flags/flag-definitions.h):
+#   --js-flags=--no-flush-bytecode (V8 keeps the bytecode of functions that
+#     did not run for six garbage collections) 33.3 s,
+#   --js-flags=--always-sparkplug (machine code from the baseline compiler
+#     at once, no interpreter first) 34.9 s,
+#   --js-flags=--invocation-count-for-maglev=100 (the first optimizing
+#     compiler after 100 calls instead of 400) 31.9 s,
+#   against 34.8 s without; typing 36.4, 37.4 and 36.7 against 36.6
+#   CPU-seconds; 673 to 678 million jump lookups in all four starts.
+# V8 takes nothing from a code cache made with other flags. The start after
+# a change of --js-flags compiled everything again (56 to 58 s; 87 s with
+# --always-sparkplug) and the entries of the old flags stayed in the cache
+# (178 MB after four sets). A set of --js-flags is measured in the start
+# after the one that filled the cache.
+# That run's last starts are not usable: from the start with an empty file
+# cache on, Steam launched its web helper a second time 10 s after the
+# first (webhelper_launches in each row now), and the window took 90 to
+# 107 s. Not explained; the runs with the launcher's switches alone
+# (47708045298, 47715513817) had one launch per start.
 LIGHT_AB = [
     ("base", "", False),
-    ("keep-fill", V8_KEEP, False),
-    ("keep", V8_KEEP, False),
-    ("baseline-fill", V8_BASELINE, False),
-    ("baseline", V8_BASELINE, False),
-    ("maglev-fill", V8_MAGLEV, False),
-    ("maglev", V8_MAGLEV, False),
-    ("base-fill", "", False),
     ("cold", "", True),
     ("base-again", "", False),
 ]
 # The typing test runs after these only.
-LIGHT_TYPED = {"base", "keep", "baseline", "maglev", "base-again"}
+LIGHT_TYPED = {"base", "base-again"}
 
 # The compiled form of sp.js is by far the largest entry of the code cache
 # (34 MB; the next one 4.8 MB), and it is there only if the limit let it in.
@@ -444,6 +458,9 @@ TRACES = [
 # What Chromium keeps for Steam's pages, listed after the shutdown: the code
 # cache is in there, one file per entry.
 CACHE_DIR = "/home/deck/.local/share/Steam/config/htmlcache"
+# Steam's own log files, copied out of the disk image after the shutdown.
+STEAM_LOGS = "/home/deck/.local/share/Steam/logs"
+STEAM_LOG_MAX = 4 << 20
 
 
 def trace_switches(name: str, categories: str, seconds: int, ring: bool, more: str = "") -> str:
@@ -1060,6 +1077,7 @@ def main() -> int:
             try:
                 tail = agent.request("logs", {"unit": "ideck-steam.service", "lines": 400}, timeout=120)
                 (a.report / f"journal-steam-{label}.txt").write_text(tail.get("output", ""))
+                res["webhelper_launches"] = webhelper_launches(tail.get("output", ""))
             except Exception:  # noqa: BLE001
                 pass
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
@@ -1195,7 +1213,8 @@ def main() -> int:
                 ab[label] = res
             report["light_ab"] = ab
             log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                                "still_drawn", "cold", "disk", "error")},
+                                                                "still_drawn", "cold", "disk", "webhelper_launches",
+                                                                "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
             if a.perf:
@@ -1301,6 +1320,15 @@ def main() -> int:
                                    "code_cache_bytes": sum(code), "code_cache_largest": max(code, default=0),
                                    "largest": [{"path": p, "bytes": s} for p, s in files[:12]]}
             log("steam-htmlcache", report["htmlcache"], ok=max(code, default=0) >= CODE_CACHE_BIG_ENTRY)
+            # Steam's own logs (the client's, its web helper's, Chromium's):
+            # the journal has Steam's output only, not its reasons.
+            kept = []
+            for rel, size in list_guest_tree([data, system], STEAM_LOGS, depth=0):
+                # The name goes into a debugfs command and a file name here.
+                if 0 < size <= STEAM_LOG_MAX and re.fullmatch(r"[A-Za-z0-9._-]+\.(txt|log)", rel):
+                    if dump_guest_file([data, system], f"{STEAM_LOGS}/{rel}", a.report / f"steamlog-{rel}"):
+                        kept.append(rel)
+            log("steam-logs", sorted(kept), ok=bool(kept))
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the
