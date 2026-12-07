@@ -1113,8 +1113,9 @@ def main() -> int:
 
         def shm() -> dict:
             """What /dev/shm holds: size, bytes used, number of files and the
-            largest; {} from an agent without that operation (runtimes
-            before 0.1.19)."""
+            largest, and under "tmp" the size of /tmp and the bytes used
+            there (not in runtime 0.1.19); {} from an agent without that
+            operation (runtimes before 0.1.19)."""
             try:
                 return agent.request("shm", timeout=30)
             except Exception:  # noqa: BLE001
@@ -1375,7 +1376,12 @@ def main() -> int:
                               "used_running": {k: h.get("used") for k, h in held.items()},
                               "files_running": {k: h.get("files") for k, h in held.items()},
                               "largest_running": next((h.get("largest") for h in reversed(list(held.values()))
-                                                       if h.get("largest")), None)},
+                                                       if h.get("largest")), None),
+                              # /tmp is memory as well; Steam writes a minidump
+                              # there at every start. Recorded, not judged.
+                              "tmp_size": next(((h.get("tmp") or {}).get("size") for h in held.values()
+                                                if h.get("tmp")), None),
+                              "tmp_used_running": {k: (h.get("tmp") or {}).get("used") for k, h in held.items()}},
                 ok=all(isinstance(b, int) and b <= SHM_LEFT_LIMIT for b in left.values()))
             jit("after-light-ab")
             if a.perf:

@@ -1071,6 +1071,45 @@ Not verified:
 - A stop of Steam while a game runs, and Steam restarting itself more than
   once in a session.
 
+### Linux runtime 0.1.19: published (run 47769812667, 2026-12-07)
+
+Commit 96caa45. Release `runtime-0.1.19`; `runtime-latest/manifest.json` names
+0.1.19. The app installs it from Runtime › Check for Runtime Update; no new app
+build is needed for it.
+
+What is new in the image:
+- `ideck-steam.service` removes the shared memory a stopped Steam leaves in
+  `/dev/shm`
+  ([STEAM](STEAM.md#shared-memory-left-by-a-stopped-steam-runtime-0119)).
+- The agent operation `shm`, which reports what `/dev/shm` holds.
+
+Boot test (4 vCPUs, software-drawn Steam UI, 1 GiB TCG cache; QEMU with engine
+patches 0001 to 0004 and the options the app sets). It is the first release
+run whose boot test fails on a restart of Steam without a window or on shared
+memory left behind:
+- Linux up in 23.0 s (one of the slower CI machines). Steam installed itself
+  and showed its window 575.6 s after the boot.
+- Steam restarts: window after 36.5 and 34.9 s with a warm file cache, 44.3 s
+  with an empty one; 665 to 696 million jump lookups. 36.5 s for the sampled
+  start, 47.1 s with zink, 34.9 s back at the default.
+- One launch of the web helper in each of the 8 starts. `/dev/shm` held 0
+  bytes after each of the 6 stops; a running Steam held 82 to 239 MB.
+- From the service's start to Steam's first line: 0.48 to 1.17 s in the 6
+  restarts.
+- Typing 150 letters: 39.3 and 38.6 CPU-seconds, text drawn both times.
+- `fpcheck`: 189 patterns and the mixed sequences equal to hardware.
+- Provisioning ends as "failed" as in every CI run (no GPU, no sound device).
+- `ci.yml` run 47769813065 passed for the same commit.
+
+Not verified:
+- Anything on the iPad. Build 46 has not been started there, and runtimes
+  0.1.15 to 0.1.19 have not been installed there.
+- The library after sign-in.
+
+Written after it, not yet run: the operation `shm` also reports the size of
+`/tmp` and what is used there. `/tmp` is memory in the guest (a quarter of the
+RAM at most), and Steam writes a minidump there at every start.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |

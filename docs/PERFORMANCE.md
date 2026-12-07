@@ -609,6 +609,10 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 - **What a running Steam holds** is nearly all in files of 26,218,496 bytes each: 2 to 12 of them, a different number in starts that are otherwise the same. That is the size of a picture of 2560 × 2560 points at 4 bytes plus one page of 4096 bytes; the screen is 1280 × 720 and only the sign-in window is open. What Steam uses them for was not looked at.
 - **Not measured:** how much one stop leaves without the clean-up (a stopped Steam leaves what it held, so 82 to 344 MB by the numbers above), the library after sign-in, and anything on the iPad.
 
+**Runtime 0.1.19 is published with it** (release run 47769812667, commit 96caa45): 8 starts of Steam, a window and one launch of the web helper in each, 0 bytes in `/dev/shm` after each of the 6 stops.
+
+**`/tmp` is memory in the guest as well** (a quarter of the RAM at most), and Steam writes a minidump there at every start. How much that adds per start is not measured yet; from the next run the boot test records what `/tmp` holds at every restart.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

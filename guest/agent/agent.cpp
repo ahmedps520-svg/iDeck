@@ -240,6 +240,15 @@ Reply execute_slow(const Job& job) {
         // What /dev/shm holds: Steam's shared memory, also what a stopped
         // Steam left there (CI checks that steam-shm-clean removed it).
         rep.result = agent::shm_usage("/dev/shm", 12);
+        // /tmp is memory too, and Steam writes a minidump there at every
+        // start: its size and what is used.
+        agent::FsUsage tmp = agent::fs_usage("/tmp");
+        if (tmp.ok) {
+            Json t = Json::object();
+            t.set("size", tmp.size);
+            t.set("used", tmp.used);
+            rep.result.set("tmp", std::move(t));
+        }
         return rep;
     }
     if (job.op == "steam.package") {
