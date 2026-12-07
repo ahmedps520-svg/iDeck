@@ -485,7 +485,15 @@ def parse_jit_info(text: str) -> dict:
 #
 # Each row: a label, what steam.configure gets besides the usual, and
 # whether Linux's file cache is emptied first.
-LIGHT_AB = [("base", {}, False), ("cold", {}, True), ("base-again", {}, False)]
+#
+# The rows of this run: Steam's own -no-shared-textures (in the client's
+# option list, not measured before) against plain starts, alternating. The
+# 26,218,496-byte files look like pictures the web helper hands to Steam;
+# the question is what the option does to them, to the window's time and
+# to the cost of typing.
+NO_SHARED = {"steam_args": "-no-shared-textures"}
+LIGHT_AB = [("base", {}, False), ("cold", {}, True), ("noshared", NO_SHARED, False), ("base-2", {}, False),
+            ("noshared-2", NO_SHARED, False), ("base-again", {}, False)]
 # Bytes a stopped Steam may leave in /dev/shm. A running one holds 82 to
 # 344 MB; nothing else in the session keeps anything there.
 SHM_LEFT_LIMIT = 16 << 20
@@ -494,7 +502,7 @@ SHM_LEFT_LIMIT = 16 << 20
 # 15 minutes the first start of a run is given.
 LIGHT_WINDOW_LIMIT_S = 300
 # The typing test runs after these only.
-LIGHT_TYPED = {"base", "base-again"}
+LIGHT_TYPED = {"base", "noshared", "base-again"}
 
 
 def failed_steam_steps(steps: list) -> list:
