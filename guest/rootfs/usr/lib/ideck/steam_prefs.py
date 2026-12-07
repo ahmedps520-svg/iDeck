@@ -28,14 +28,15 @@ Only these keys are changed. The rest of the file keeps its exact bytes, so
 nothing Steam wrote is reformatted or lost. Steam reads the file at start
 and writes it back on exit with the values it loaded. Settings in Steam's
 roaming store (they follow the account to other computers) are not touched.
+
+Steam's start waits for this script, and Python is emulated: it imports
+only os and sys (argparse, tempfile and pathlib together took longer to
+import than a 200 KB localconfig.vdf takes to edit).
 """
-import argparse
 import os
 import sys
-import tempfile
-from pathlib import Path
 
-STEAM = Path.home() / ".local" / "share" / "Steam"
+STEAM = os.path.join(os.path.expanduser("~"), ".local", "share", "Steam")
 LIGHT = {
     "LibraryLowPerfMode": "1",
     "LibraryLowBandwidthMode": "1",
@@ -163,21 +164,36 @@ def set_values(text: str, values: dict, root: str = "UserLocalConfigStore") -> s
     return _edit(text, values, root)[0]
 
 
-def apply(values: dict, steam: Path = STEAM) -> list:
+def apply(values: dict, steam=STEAM) -> list:
+    """Sets `values` for every account under `steam` (a path); returns the
+    files it changed."""
     changed = []
-    for cfg in sorted((steam / "userdata").glob("*/config/localconfig.vdf")):
+    userdata = os.path.join(os.fspath(steam), "userdata")
+    try:
+        accounts = sorted(os.listdir(userdata))
+    except OSError:
+        accounts = []  # nobody has signed in yet
+    for account in accounts:
+        cfg = os.path.join(userdata, account, "config", "localconfig.vdf")
+        if not os.path.isfile(cfg):
+            continue
         try:
-            old = cfg.read_text(encoding="utf-8")
+            # newline="": the file's own line ends, as they are.
+            with open(cfg, encoding="utf-8", newline="") as f:
+                old = f.read()
             new, before = _edit(old, values, "UserLocalConfigStore")
         except (OSError, UnicodeDecodeError, ValueError) as e:
             print(f"steam_prefs: {cfg}: {e}", file=sys.stderr)
             continue
         if new != old:
-            fd, tmp = tempfile.mkstemp(dir=cfg.parent, prefix=".localconfig.")
+            # A new file next to it, then renamed over it: Steam never sees
+            # half of it. Only the account's owner may read it.
+            tmp = os.path.join(os.path.dirname(cfg), f".localconfig.{os.getpid()}")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(new)
             os.replace(tmp, cfg)
-            changed.append(str(cfg))
+            changed.append(cfg)
             # What Steam had there: a key Steam wrote itself confirms where
             # it keeps that setting.
             was = ", ".join(f"{key} was {'absent' if before[key] is None else before[key]}"
@@ -187,12 +203,13 @@ def apply(values: dict, steam: Path = STEAM) -> list:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--light", action="store_true",
-                    help="Low Performance and Low Bandwidth library modes and Reduce Motion on, news window off")
-    a = ap.parse_args(argv)
-    if a.light:
-        apply(LIGHT)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["--light"]:
+        print(__doc__, file=sys.stderr)
+        return 2
+    # Low Performance and Low Bandwidth library modes and Reduce Motion on,
+    # news window off.
+    apply(LIGHT)
     return 0
 
 

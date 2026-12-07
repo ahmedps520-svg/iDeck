@@ -65,12 +65,15 @@ ideck::Json webhelper_report();
 // space-separated and cut at `limit` characters. Steam's own single-dash
 // arguments are left out: one of them is the account's Steam ID.
 std::string chromium_switches(const std::string& cmdline, size_t limit = 3000);
-// Extra switches for steamwebhelper as steam.configure accepts them: words
-// separated by single spaces, each starting with "--", from letters, digits
-// and = , . _ / : + - only. The text goes into a shell file between double
-// quotes, so nothing the shell expands is allowed. A "+" stands for a space
-// inside one switch (--js-flags=--a+--b). Empty is valid: no extra switches.
-bool valid_webhelper_args(const std::string& args);
+// Extra options as steam.configure accepts them: words separated by single
+// spaces, each starting with `dashes` dashes and longer than that, from
+// letters, digits and = , . _ / : + - only. The text goes into a shell file
+// between double quotes, so nothing the shell expands is allowed. Empty is
+// valid: no extra options.
+// dashes 2: Chromium switches for steamwebhelper; a "+" stands for a space
+// inside one switch (--js-flags=--a+--b). dashes 1: options of the Steam
+// client itself (-cef-disable-hang-timeouts).
+bool valid_option_words(const std::string& args, size_t dashes);
 
 class SteamUi {
 public:

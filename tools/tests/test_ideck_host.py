@@ -160,20 +160,31 @@ class JitCounters(unittest.TestCase):
 
 
 class LightAb(unittest.TestCase):
-    def test_switch_sets_are_what_the_agent_accepts(self):
-        # guest/agent/steam_ui.cpp, valid_webhelper_args.
+    def test_rows_are_what_the_agent_accepts(self):
+        # guest/agent/steam_ui.cpp, valid_option_words: Chromium switches
+        # start with two dashes, the Steam client's options with one.
         allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._/:+-")
+        dashes = {"webhelper_args": 2, "steam_args": 1}
         labels = [label for label, _, _ in h.LIGHT_AB]
         self.assertEqual(len(labels), len(set(labels)))
-        # The control, twice, from a warm file cache: their difference is
-        # the noise.
-        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (("", False), ("", False)))
-        for label, switches, cold in h.LIGHT_AB:
+        # The control, first and last, from a warm file cache: their
+        # difference is the noise.
+        self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (({}, False), ({}, False)))
+        for label, options, cold in h.LIGHT_AB:
             self.assertIsInstance(cold, bool, label)
-            self.assertLessEqual(len(switches), 512, label)
-            for word in (switches.split(" ") if switches else []):
-                self.assertTrue(word.startswith("--") and len(word) > 2, (label, word))
-                self.assertLessEqual(set(word), allowed, (label, word))
+            self.assertLessEqual(set(options), {"webhelper_args", "steam_args", "webhelper_delay_s"}, label)
+            # guest/agent/agent.cpp: 0 to 60 s.
+            self.assertIn(options.get("webhelper_delay_s", 0), range(0, 61), label)
+            for key, n in dashes.items():
+                words = options.get(key, "")
+                self.assertLessEqual(len(words), 512, label)
+                for word in (words.split(" ") if words else []):
+                    self.assertTrue(word.startswith("-" * n) and len(word) > n, (label, word))
+                    self.assertLessEqual(set(word), allowed, (label, word))
+        # A late helper must be past the 10 s Steam gives it on any machine:
+        # the first browser came 3 s after the launch at the earliest.
+        self.assertGreaterEqual(h.LATE_HELPER_S + 3, 11)
+        self.assertGreater(h.LIGHT_WINDOW_LIMIT_S, 107 * 2)
         # Typing is measured after starts that exist and are not cold.
         warm = {label for label, _, cold in h.LIGHT_AB if not cold}
         self.assertLessEqual(h.LIGHT_TYPED, warm)
@@ -311,13 +322,60 @@ class BootAb(unittest.TestCase):
                "garbage for steamwebhelper to get store working\n"
                "[ 2330.615620] ideck ideck-steam-launch[3337]: setting LIBGL_KOPPER_DISABLE=true for steamwebhelper"
                " to get store working properly\n")
-        self.assertEqual(h.webhelper_launches(one), [3.3])
-        self.assertEqual(h.webhelper_launches(one + two), [5.1, 15.4])
-        self.assertEqual(h.webhelper_launches(two + one), [3.3])
-        self.assertEqual(h.webhelper_launches(""), [])
+        launches = lambda journal: h.steam_start_marks(journal)["webhelper_launches"]
+        self.assertEqual(launches(one), [3.3])
+        self.assertEqual(launches(one + two), [5.1, 15.4])
+        self.assertEqual(launches(two + one), [3.3])
+        self.assertEqual(launches(""), [])
         # A launch line before any start line belongs to a start that is
         # not in this part of the journal.
-        self.assertEqual(h.webhelper_launches(one.splitlines()[1]), [])
+        self.assertEqual(launches(one.splitlines()[1]), [])
+
+    def test_start_marks_of_the_newest_start(self):
+        # Run 47726352704: the launcher's own time before Steam's first
+        # line, and the minidump Steam uploads for its web helper's assert.
+        old = ("[ 1137.843707] ideck ideck-steam-launch[1424]: [2026-12-07 01:26:23] Startup - updater built Nov 13\n"
+               "[ 1151.237100] ideck assert_20261207012635_5.dmp[1584]: Uploading dump (out-of-process)\n")
+        new = ("[ 1211.810000] ideck systemd[1]: Started ideck-steam.service - Steam (native ARM64 client) for iDeck.\n"
+               "[ 1213.948569] ideck ideck-steam-launch[1659]: [2026-12-07 01:27:39] Startup - updater built Nov 13\n"
+               "[ 1217.754303] ideck ideck-steam-launch[1706]: setting LIBGL_KOPPER_DISABLE=true for steamwebhelper"
+               " to get store working properly\n"
+               "[ 1222.886359] ideck assert_20261207012747_5.dmp[1816]: Uploading dump (out-of-process)\n"
+               "[ 1223.875413] ideck assert_20261207012747_5.dmp[1816]: Finished uploading minidump"
+               " (out-of-process): success = yes\n")
+        self.assertEqual(h.steam_start_marks(old + new),
+                         {"launcher_s": 2.14, "webhelper_launches": [3.8], "dump_uploads": [8.9]})
+        # Without systemd's line the launcher's time is not known.
+        self.assertEqual(h.steam_start_marks(new.split("\n", 1)[1]),
+                         {"launcher_s": None, "webhelper_launches": [3.8], "dump_uploads": [8.9]})
+        self.assertEqual(h.steam_start_marks(old),
+                         {"launcher_s": None, "webhelper_launches": [], "dump_uploads": [13.4]})
+        self.assertEqual(h.steam_start_marks(""),
+                         {"launcher_s": None, "webhelper_launches": [], "dump_uploads": []})
+
+    def test_steams_own_start_times(self):
+        # Lines of run 47726352704 (logs/webhelper.txt, logs/steamui_html.txt).
+        helper = (
+            "[2026-12-07 01:27:44] Startup - webhelper launched pid: 1706 commandline: steamwebhelper -lang=en_US\n"
+            "[2026-12-07 01:27:44] Starting message loop\n"
+            "[2026-12-07 01:27:50] CreateBrowser 701263639 type:12 flags:16777216  (-2147483648, -2147483648) 0x0 \n"
+            "[2026-12-07 01:27:50] UB-65536: STARTUP BrowserCreated t=6.659 +0.0ms from create\n"
+            "[2026-12-07 01:27:51] SP Shared JS Context: STARTUP FirstPaint t=7.534 +874.5ms from create\n"
+            "[2026-12-07 01:27:53] SP Shared JS Context-'SharedJSCo': STARTUP LoadEnd t=9.010 +2351.0ms from create\n"
+            "[2026-12-07 01:28:01] SP DesktopLoginWindow_uid0: STARTUP BrowserCreated t=18.981 +0.0ms from create\n"
+            "[2026-12-07 01:28:03] SP DesktopLoginWindow_uid0: STARTUP LoadEnd t=19.104 +123.2ms from create\n")
+        stopped_early = (
+            "[2026-12-07 01:15:13] Startup - webhelper launched pid: 643 commandline: steamwebhelper -lang=en_US\n"
+            "[2026-12-07 01:15:24] UB-65536: STARTUP BrowserCreated t=11.640 +0.0ms from create\n"
+            "[2026-12-07 01:15:25] Shutdown\n")
+        html = ("[2026-12-07 01:15:10] STARTUP SteamUI browser requested at +13816ms\n"
+                "[2026-12-07 01:27:40] Started webhelper process 1706\n"
+                "[2026-12-07 01:27:40] STARTUP SteamUI browser requested at +9245ms\n")
+        self.assertEqual(h.steam_log_starts(stopped_early + helper, html), {
+            "browser_requested_s": [13.8, 9.2],
+            "helpers": [{"created": 11.6, "shared_loaded": None, "login_created": None},
+                        {"created": 6.7, "shared_loaded": 9.0, "login_created": 19.0}]})
+        self.assertEqual(h.steam_log_starts("", ""), {"browser_requested_s": [], "helpers": []})
 
 
 class SteamWindowSettled(unittest.TestCase):

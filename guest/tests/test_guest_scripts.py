@@ -153,12 +153,100 @@ class SetResolutionModeline(unittest.TestCase):
         self.assertEqual(self.modeline(100000, 720, 60).returncode, 2)
 
 
+class SteamInstalledCheck(unittest.TestCase):
+    """steam-installed.sh: the launcher's install check without Python. It
+    may say yes only where steam_bootstrap.is_installed does."""
+
+    LIB = ROOT / "guest" / "rootfs" / "usr" / "lib" / "ideck" / "steam-installed.sh"
+
+    def setUp(self):
+        import shutil
+        self.bash = shutil.which("bash")
+        # The script runs in the Debian guest: GNU od (-w), exec bits.
+        if not sys.platform.startswith("linux") or not self.bash or not shutil.which("od"):
+            self.skipTest("needs Linux with bash and GNU od")
+
+    def both(self, root: Path, state: Path) -> tuple:
+        import subprocess
+        import steam_bootstrap as sb
+        r = subprocess.run([self.bash, "-c", '. "$1"; steam_installed "$2" "$3"', "sh",
+                            str(self.LIB), str(root), str(state)], capture_output=True, text=True)
+        self.assertIn(r.returncode, (0, 1), r.stderr)
+        self.assertEqual(r.stderr, "")
+        return r.returncode == 0, sb.is_installed(root, state)
+
+    @staticmethod
+    def elf(machine: int, data: int = 1) -> bytes:
+        order = "<" if data == 1 else ">"
+        return b"\x7fELF" + bytes([2, data, 1, 0]) + bytes(8) + struct.pack(order + "HH", 3, machine) + bytes(44)
+
+    def install(self, d: str, exe: bytes = None, state: dict = None, mode: int = 0o755):
+        import steam_bootstrap as sb
+        root, state_path = Path(d) / "Steam", Path(d) / "ideck" / "steam-bootstrap.json"
+        (root / "steamrtarm64").mkdir(parents=True)
+        binary = root / "steamrtarm64" / "steam"
+        binary.write_bytes(self.elf(183) if exe is None else exe)
+        binary.chmod(mode)
+        # Written the way the bootstrap writes it.
+        sb.write_state(state_path, {"schema": 1, "version": "1794536281", "mode": "full",
+                                    "packages": {"bins": {"file": "a.zip", "files": 3}},
+                                    "status": "installed", **(state or {})})
+        return root, state_path
+
+    def test_a_full_install_is_seen_by_both(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.both(*self.install(d)), (True, True))
+
+    def test_what_python_refuses_the_shell_refuses(self):
+        cases = {
+            "an x86-64 binary": dict(exe=self.elf(62)),
+            "a big-endian binary": dict(exe=self.elf(183, data=2)),
+            "not an ELF file": dict(exe=b"#!/bin/sh\nexit 0\n" + bytes(40)),
+            "a short file": dict(exe=b"\x7fELF"),
+            "not executable": dict(mode=0o644),
+            "an install that did not finish": dict(state={"status": "installing"}),
+            "a failed install": dict(state={"status": "failed", "error": '"status": "installed"'}),
+            "a minimal install": dict(state={"mode": "minimal"}),
+        }
+        for name, how in cases.items():
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(self.both(*self.install(d, **how)), (False, False), name)
+
+    def test_missing_pieces(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, state = self.install(d)
+            state.unlink()
+            self.assertEqual(self.both(root, state), (False, False), "no state file")
+        with tempfile.TemporaryDirectory() as d:
+            root, state = self.install(d)
+            state.write_text("{not json")
+            self.assertEqual(self.both(root, state), (False, False), "a broken state file")
+        with tempfile.TemporaryDirectory() as d:
+            root, state = self.install(d)
+            (root / "steamrtarm64" / "steam").unlink()
+            self.assertEqual(self.both(root, state), (False, False), "no binary")
+        with tempfile.TemporaryDirectory() as d:
+            root, state = self.install(d)
+            (root / "steamrt64").symlink_to("steamrtarm64")  # the layout of early builds
+            self.assertEqual(self.both(root, state), (False, False), "the old layout")
+
+    def test_the_launcher_uses_it_before_python(self):
+        text = (self.LIB.parent / "ideck-steam-launch").read_text(encoding="utf-8")
+        self.assertIn('. /usr/lib/ideck/steam-installed.sh\n'
+                      'if ! steam_installed "$STEAMROOT" "$HOME/.local/share/ideck/steam-bootstrap.json"'
+                      ' && ! "${bootstrap[@]}" --check; then', text)
+        # The state file the launcher names is the one the bootstrap writes.
+        import steam_bootstrap as sb
+        self.assertIn('state_path = args.home / ".local/share/ideck/steam-bootstrap.json"',
+                      Path(sb.__file__).read_text(encoding="utf-8"))
+
+
 class WebHelperShim(unittest.TestCase):
     """steam-path/taskset: what Steam's web helper is started with."""
 
     SHIM = ROOT / "guest" / "rootfs" / "usr" / "lib" / "ideck" / "steam-path" / "taskset"
 
-    def run_shim(self, extra):
+    def run_shim(self, extra, delay=None):
         import shutil
         import subprocess
         sh = shutil.which("sh")
@@ -168,11 +256,25 @@ class WebHelperShim(unittest.TestCase):
             helper = Path(d) / "steamwebhelper"
             helper.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
             helper.chmod(0o755)
-            env = {**os.environ, "IDECK_STEAM_WEBHELPER_ARGS": extra}
+            # A sleep that only says how long it was asked to wait.
+            sleep = Path(d) / "sleep"
+            sleep.write_text('#!/bin/sh\nprintf "sleep %s\\n" "$1"\n')
+            sleep.chmod(0o755)
+            env = {**os.environ, "IDECK_STEAM_WEBHELPER_ARGS": extra, "PATH": d + os.pathsep + os.environ["PATH"]}
+            env.pop("IDECK_STEAM_WEBHELPER_DELAY", None)
+            if delay is not None:
+                env["IDECK_STEAM_WEBHELPER_DELAY"] = delay
             r = subprocess.run([sh, str(self.SHIM), "0x7c", str(helper), "--steam-own", "--x=y z"],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout.splitlines()
+
+    def test_a_ci_runs_delay_comes_before_the_web_helper(self):
+        plain = ["--steam-own", "--x=y z", "--disk-cache-size=536870912"]
+        self.assertEqual(self.run_shim("", "8"), ["sleep 8"] + plain)
+        # Nothing but a whole number of seconds waits.
+        for delay in (None, "", "0", "x", "1x", "-1", "1.5"):
+            self.assertEqual(self.run_shim("", delay), plain, delay)
 
     def test_cache_limit_comes_after_steams_switches(self):
         self.assertEqual(self.run_shim(""), ["--steam-own", "--x=y z", "--disk-cache-size=536870912"])

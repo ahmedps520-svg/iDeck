@@ -267,13 +267,26 @@ def steam_service_starts(journal: str) -> list:
     return out
 
 
-def webhelper_launches(journal: str) -> list:
-    """Seconds after the newest start of the Steam client at which it
-    launched its web helper. Valve's steamwebhelper.sh prints one line per
-    launch. More than one entry: Steam started the helper again, which it
-    does about 10 s after a launch that did not come up (seen on the slowest
-    CI machines; the times of such a start are not those of a normal one)."""
-    began, out = None, []
+def steam_start_marks(journal: str) -> dict:
+    """What the journal of ideck-steam.service says about the newest start
+    of the Steam client, in seconds:
+
+    launcher_s: from systemd's "Started" line to Steam's first line. That is
+      ideck-steam-launch's own work and the loading of Steam's binary; None
+      if the "Started" line is not in this part of the journal.
+    webhelper_launches: after Steam's first line, each launch of the web
+      helper (Valve's steamwebhelper.sh prints one line per launch). More
+      than one: Steam started the helper again, which it does when the first
+      has not come up 10 s after its launch. The times of such a start are
+      not those of a normal one.
+    dump_uploads: after Steam's first line, each upload of a minidump. One
+      per web helper is usual on Linux: the helper asserts
+      CefCrashReportingEnabled() once Chromium is up (html_chrome.cpp), and
+      Steam writes and uploads a dump for it."""
+    started = began = None
+    launches: list = []
+    dumps: list = []
+    launcher = None
     for ln in journal.splitlines():
         if not (ln.startswith("[") and "]" in ln):
             continue
@@ -281,11 +294,45 @@ def webhelper_launches(journal: str) -> list:
             t = float(ln[1:ln.index("]")])
         except ValueError:
             continue
-        if "Startup - updater built" in ln:
-            began, out = t, []
-        elif "for steamwebhelper to get store working" in ln and began is not None:
-            out.append(round(t - began, 1))
-    return out
+        if "Started ideck-steam.service" in ln:
+            started = t
+        elif "Startup - updater built" in ln:
+            began, launches, dumps = t, [], []
+            launcher = None if started is None else round(t - started, 2)
+            started = None
+        elif began is None:
+            continue
+        elif "for steamwebhelper to get store working" in ln:
+            launches.append(round(t - began, 1))
+        elif "Uploading dump" in ln:
+            dumps.append(round(t - began, 1))
+    return {"launcher_s": launcher, "webhelper_launches": launches, "dump_uploads": dumps}
+
+
+def steam_log_starts(webhelper_log: str, steamui_html_log: str) -> dict:
+    """Steam's own start-up times, from the logs it keeps in its logs folder.
+
+    browser_requested_s: per start of the client, seconds after its start at
+      which it asked the web helper for the SteamUI browser
+      (steamui_html.txt, "STARTUP SteamUI browser requested at +9245ms").
+    helpers: per launch of the web helper, seconds after that launch
+      (webhelper.txt, "STARTUP ... t=6.659"): created, the first browser
+      exists (Steam launches the helper again if this takes more than about
+      10 s); shared_loaded, the page that holds Steam's JavaScript has
+      loaded; login_created, the sign-in window was asked for."""
+    requested = [round(int(ms) / 1000, 1)
+                 for ms in re.findall(r"STARTUP SteamUI browser requested at \+(\d+)ms", steamui_html_log)]
+    helpers = []
+    for block in re.split(r"(?=^\[[^\]\n]*\] Startup - webhelper launched)", webhelper_log, flags=re.M)[1:]:
+        def first(pattern: str):
+            m = re.search(pattern, block)
+            return round(float(m.group(1)), 1) if m else None
+        helpers.append({
+            "created": first(r"STARTUP BrowserCreated t=([0-9.]+)"),
+            "shared_loaded": first(r"Shared JS Context[^\n]*STARTUP LoadEnd t=([0-9.]+)"),
+            "login_created": first(r"DesktopLoginWindow[^\n]*STARTUP BrowserCreated t=([0-9.]+)"),
+        })
+    return {"browser_requested_s": requested, "helpers": helpers}
 
 
 def parse_jit_info(text: str) -> dict:
@@ -375,13 +422,40 @@ def parse_jit_info(text: str) -> dict:
 # That run's last starts are not usable: from the start with an empty file
 # cache on, Steam launched its web helper a second time 10 s after the
 # first (webhelper_launches in each row now), and the window took 90 to
-# 107 s. Not explained; the runs with the launcher's switches alone
-# (47708045298, 47715513817) had one launch per start.
+# 107 s. The runs with the launcher's switches alone (47708045298,
+# 47715513817, 47726352704) had one launch per start.
+#
+# Steam's own logs (run 47726352704, a slow machine, warm starts) put the
+# first browser 6.3 to 8.4 s after the helper's launch: Chromium is up after
+# about 4.5 s, Steam asks for the browser 5.4 s after the launch, and the
+# helper has it 1.1 to 1.5 s later. Steam launches the helper again 10 s
+# after a launch that has no browser yet, so 1.6 to 3.7 s were left.
+#
+# Each row: a label, what steam.configure gets besides the usual, and
+# whether Linux's file cache is emptied first. The rows of this run:
+#   nobreakpad: Steam's -cef-disable-breakpad. The web helper asserts
+#     CefCrashReportingEnabled() at every start (CEF has it only with a
+#     crash_reporter.cfg next to the binary, which Steam for Linux does not
+#     ship) and Steam writes and uploads a minidump for it, at the moment
+#     the first browser is asked for.
+#   late-nolimit, late: the helper starts 8 s late (steam-path/taskset
+#     waits), with and without Steam's -cef-disable-hang-timeouts. "late"
+#     is expected to end in a second launch; the row after it shows whether
+#     Steam is back to normal.
+LATE_HELPER_S = 8
 LIGHT_AB = [
-    ("base", "", False),
-    ("cold", "", True),
-    ("base-again", "", False),
+    ("base", {}, False),
+    ("cold", {}, True),
+    ("nobreakpad", {"steam_args": "-cef-disable-breakpad"}, False),
+    ("nobreakpad-again", {"steam_args": "-cef-disable-breakpad"}, False),
+    ("late-nolimit", {"webhelper_delay_s": LATE_HELPER_S, "steam_args": "-cef-disable-hang-timeouts"}, False),
+    ("late", {"webhelper_delay_s": LATE_HELPER_S}, False),
+    ("base-again", {}, False),
 ]
+# Seconds a row waits for its window: a start that launches its helper twice
+# took up to 107 s, and one that never shows a window should not take the
+# 15 minutes the first start of a run is given.
+LIGHT_WINDOW_LIMIT_S = 300
 # The typing test runs after these only.
 LIGHT_TYPED = {"base", "base-again"}
 
@@ -1012,12 +1086,13 @@ def main() -> int:
         # ~4 KB as PNG, the sign-in window ~34 KB), then sample processes and
         # CPU. --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
         # kept versus iDeck's override.
-        def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False) -> dict:
+        def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False,
+                           limit_s: float = 900) -> dict:
             """Stops Steam, starts it with these options and times its window
-            from the start request. cold: Linux's file cache is emptied in
-            between, so Steam is read from the disk again; only the start is
-            measured then. profile: QEMU is sampled on the host during the
-            start (--perf)."""
+            from the start request, for at most limit_s. cold: Linux's file
+            cache is emptied in between, so Steam is read from the disk
+            again; only the start is measured then. profile: QEMU is sampled
+            on the host during the start (--perf)."""
             res: dict = dict(options)
             try:
                 agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui,
@@ -1045,7 +1120,7 @@ def main() -> int:
                 t_start = time.time()
                 agent.request("steam.start", timeout=120)
                 res["started_at"] = t_start
-                first_at, window_at = wait_for_window(label, t_start, 900) if blank else (None, None)
+                first_at, window_at = wait_for_window(label, t_start, limit_s) if blank else (None, None)
                 # What QEMU's jump caches did during the start.
                 res["jit"] = jit_delta(jit_before, jit_counters())
                 perf_finish(perf_job)
@@ -1077,7 +1152,7 @@ def main() -> int:
             try:
                 tail = agent.request("logs", {"unit": "ideck-steam.service", "lines": 400}, timeout=120)
                 (a.report / f"journal-steam-{label}.txt").write_text(tail.get("output", ""))
-                res["webhelper_launches"] = webhelper_launches(tail.get("output", ""))
+                res.update(steam_start_marks(tail.get("output", "")))
             except Exception:  # noqa: BLE001
                 pass
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
@@ -1196,15 +1271,18 @@ def main() -> int:
             # steam-path/taskset. "base" runs first and last: the difference
             # between those two is the noise of this measurement.
             ab: dict = {}
-            for label, switches, cold in LIGHT_AB:
-                res = restart_timing(f"light-{label}", {"webhelper_args": switches}, cold=cold)
+            for label, options, cold in LIGHT_AB:
+                # steam.configure writes every setting each time: what a
+                # row does not name is back at its default.
+                options = {"webhelper_args": "", "steam_args": "", "webhelper_delay_s": 0, **options}
+                res = restart_timing(f"light-{label}", options, cold=cold, limit_s=LIGHT_WINDOW_LIMIT_S)
                 try:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
                     got = next((p.get("switches") for p in helpers if p.get("type") == "browser"), None)
                     res["browser_switches"] = got
                     # The row's own, and the ones the launcher always adds.
                     res["switches_applied"] = all(w.replace("+", " ") in (got or "")
-                                                  for w in shim_switches() + switches.split())
+                                                  for w in shim_switches() + options["webhelper_args"].split())
                     res["helper_processes"] = len(helpers)
                 except Exception as e:  # noqa: BLE001
                     res["webhelpers_error"] = str(e)
@@ -1213,7 +1291,8 @@ def main() -> int:
                 ab[label] = res
             report["light_ab"] = ab
             log("steam-light-ab", {k: {**{f: v.get(f) for f in ("window_s", "top_at_s", "cpu_60s", "switches_applied",
-                                                                "still_drawn", "cold", "disk", "webhelper_launches",
+                                                                "still_drawn", "cold", "disk", "launcher_s",
+                                                                "webhelper_launches", "dump_uploads", "helper_processes",
                                                                 "error")},
                                        "typing": v.get("typing")} for k, v in ab.items()})
             jit("after-light-ab")
@@ -1329,6 +1408,15 @@ def main() -> int:
                     if dump_guest_file([data, system], f"{STEAM_LOGS}/{rel}", a.report / f"steamlog-{rel}"):
                         kept.append(rel)
             log("steam-logs", sorted(kept), ok=bool(kept))
+
+            def steam_log(name: str) -> str:
+                try:
+                    return (a.report / f"steamlog-{name}").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return ""
+            # In the order of the starts of this run (Steam appends to them).
+            report["steam_starts"] = steam_log_starts(steam_log("webhelper.txt"), steam_log("steamui_html.txt"))
+            log("steam-starts", report["steam_starts"], ok=bool(report["steam_starts"]["helpers"]))
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the

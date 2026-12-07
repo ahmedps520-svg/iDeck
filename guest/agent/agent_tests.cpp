@@ -146,18 +146,25 @@ TEST("agent: Steam UI helpers") {
     CHECK_EQ(chromium_switches("steamwebhelper\0-lang=en_US\0-steamid=76561190000000000\0--disable-gpu\0--\0--js-flags=--jitless\0"s),
              std::string("--disable-gpu --js-flags=--jitless"));
     CHECK_EQ(chromium_switches("steamwebhelper\0--disable-gpu\0--no-sandbox\0"s, 13), std::string("--disable-gpu"));
-    CHECK(valid_webhelper_args(""));
-    CHECK(valid_webhelper_args("--in-process-gpu"));
-    CHECK(valid_webhelper_args("--js-flags=--no-maglev+--no-turbofan --disable-lcd-text"));
-    CHECK(!valid_webhelper_args("--a  --b"));  // an empty word
-    CHECK(!valid_webhelper_args("--a "));
-    CHECK(!valid_webhelper_args("-single-dash"));
-    CHECK(!valid_webhelper_args("--"));
-    CHECK(!valid_webhelper_args("--x=$(reboot)"));  // nothing the shell expands
-    CHECK(!valid_webhelper_args("--x=\"quoted\""));
-    CHECK(!valid_webhelper_args("--x=`id`"));
-    CHECK(!valid_webhelper_args("--x=a\0b"s));
-    CHECK(!valid_webhelper_args(std::string(600, '-')));
+    CHECK(valid_option_words("", 2));
+    CHECK(valid_option_words("--in-process-gpu", 2));
+    CHECK(valid_option_words("--js-flags=--no-maglev+--no-turbofan --disable-lcd-text", 2));
+    CHECK(!valid_option_words("--a  --b", 2));  // an empty word
+    CHECK(!valid_option_words("--a ", 2));
+    CHECK(!valid_option_words("-single-dash", 2));
+    CHECK(!valid_option_words("--", 2));
+    CHECK(!valid_option_words("--x=$(reboot)", 2));  // nothing the shell expands
+    CHECK(!valid_option_words("--x=\"quoted\"", 2));
+    CHECK(!valid_option_words("--x=`id`", 2));
+    CHECK(!valid_option_words("--x=a\0b"s, 2));
+    CHECK(!valid_option_words(std::string(600, '-'), 2));
+    // The Steam client's own options start with one dash.
+    CHECK(valid_option_words("", 1));
+    CHECK(valid_option_words("-cef-disable-hang-timeouts -cef-disable-breakpad", 1));
+    CHECK(!valid_option_words("-", 1));
+    CHECK(!valid_option_words("steam://open/console", 1));  // a word that is not an option
+    CHECK(!valid_option_words("-a b", 1));
+    CHECK(!valid_option_words("-a;reboot", 1));
     auto libs = graphics_libraries(
         "ffff8000-ffff9000 r-xp 00000000 fe:00 1 /usr/lib/aarch64-linux-gnu/libgallium-26.1.6-1~bpo13+1.so\n"
         "ffff9000-ffffa000 r-xp 00000000 fe:00 2 /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so\n");

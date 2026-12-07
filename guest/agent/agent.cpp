@@ -294,9 +294,22 @@ Reply execute_slow(const Job& job) {
         // send this).
         if (a["webhelper_args"].is_string()) {
             const std::string extra = a["webhelper_args"].as_string();
-            if (!agent::valid_webhelper_args(extra)) return fail("webhelper_args: switches starting with -- only");
+            if (!agent::valid_option_words(extra, 2)) return fail("webhelper_args: switches starting with -- only");
             env += "IDECK_STEAM_WEBHELPER_ARGS=\"" + extra + "\"\n";
         }
+        // Extra options for the Steam client itself, after the launcher's
+        // own (CI A/B runs; the app does not send this).
+        if (a["steam_args"].is_string()) {
+            const std::string extra = a["steam_args"].as_string();
+            if (!agent::valid_option_words(extra, 1)) return fail("steam_args: options starting with - only");
+            env += "IDECK_STEAM_ARGS=\"" + extra + "\"\n";
+        }
+        // CI only: steam-path/taskset waits this many seconds before it
+        // starts steamwebhelper, which is what Steam sees on a machine too
+        // slow for the 10 s it gives its web helper.
+        const int64_t delay = a["webhelper_delay_s"].as_int(0);
+        if (delay < 0 || delay > 60) return fail("webhelper_delay_s: 0 to 60");
+        if (delay > 0) env += "IDECK_STEAM_WEBHELPER_DELAY=" + std::to_string(delay) + "\n";
         // /var/lib/ideck is read by the launcher; the copy on the library
         // disk survives runtime updates (system disk replacement).
         const std::string paths[] = {std::string(kStateDir) + "/steam.env", "/home/.ideck/steam.env"};

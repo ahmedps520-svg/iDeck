@@ -92,13 +92,13 @@ std::string chromium_switches(const std::string& cmdline, size_t limit) {
     return out;
 }
 
-bool valid_webhelper_args(const std::string& args) {
+bool valid_option_words(const std::string& args, size_t dashes) {
     if (args.size() > 512) return false;
     size_t word = 0;  // start of the current word
     for (size_t i = 0; i <= args.size(); ++i) {
         if (i == args.size() || args[i] == ' ') {
             if (i == args.size() && args.empty()) return true;
-            if (i - word < 3 || args.compare(word, 2, "--") != 0) return false;
+            if (i - word <= dashes || args.compare(word, dashes, std::string(dashes, '-')) != 0) return false;
             word = i + 1;
             continue;
         }

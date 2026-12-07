@@ -7,7 +7,7 @@ set -euo pipefail
 export HOME=/home/deck
 export USER=deck
 export DISPLAY=:0
-XDG_RUNTIME_DIR="/run/user/$(id -u)"
+XDG_RUNTIME_DIR="/run/user/$UID"
 export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
 export XDG_SESSION_TYPE=x11
@@ -26,13 +26,17 @@ IDECK_STEAM_WEBHELPER_GL=
 # always gives it. None here: a CI A/B run sets them through steam.env to
 # measure one.
 IDECK_STEAM_WEBHELPER_ARGS=
+# CI only: extra options for the Steam client itself, and seconds
+# steam-path/taskset waits before it starts the web helper.
+IDECK_STEAM_ARGS=
+IDECK_STEAM_WEBHELPER_DELAY=0
 if [ -r /var/lib/ideck/steam.env ]; then
     # shellcheck disable=SC1091
     . /var/lib/ideck/steam.env
 fi
 # Read by steam-path/taskset when it starts steamwebhelper ("zink": the web
 # helper's OpenGL runs on Vulkan through Mesa's Zink; experimental).
-export IDECK_STEAM_WEBHELPER_GL IDECK_STEAM_WEBHELPER_ARGS
+export IDECK_STEAM_WEBHELPER_GL IDECK_STEAM_WEBHELPER_ARGS IDECK_STEAM_WEBHELPER_DELAY
 
 # Steam's steamwebhelper.sh pins Steam's UI to CPUs 2-6 (taskset 0x7c), the
 # big cores of Valve's Steam Frame: 2 of 4 vCPUs here. The taskset in
@@ -43,7 +47,7 @@ if [ "$IDECK_STEAM_PIN" != 1 ]; then
 fi
 
 # Wait for the X server (started by ideck-session.service).
-for _ in $(seq 1 180); do
+for ((i = 0; i < 180; i++)); do
     [ -S /tmp/.X11-unix/X0 ] && break
     sleep 1
 done
@@ -51,7 +55,11 @@ done
 
 STEAMROOT="$HOME/.local/share/Steam"
 bootstrap=(python3 /usr/lib/ideck/steam_bootstrap.py)
-if ! "${bootstrap[@]}" --check; then
+# The usual case costs no Python start: steam_installed is a few tests in
+# this shell. Where it says no, steam_bootstrap.py --check decides.
+# shellcheck disable=SC1091
+. /usr/lib/ideck/steam-installed.sh
+if ! steam_installed "$STEAMROOT" "$HOME/.local/share/ideck/steam-bootstrap.json" && ! "${bootstrap[@]}" --check; then
     if [ "$IDECK_STEAM_BETA" = 1 ]; then
         "${bootstrap[@]}" --beta
     else
@@ -62,9 +70,10 @@ fi
 # Steam's own light settings for every signed-in account: Low Performance
 # and Low Bandwidth library modes (no animations, blur or trailers; smaller
 # images), Reduce Motion, and no news window after sign-in.
-# Written before each start because Steam reads them at start.
+# Written before each start because Steam reads them at start. -S: Python
+# without its site module, which this script does not need.
 if [ "$IDECK_STEAM_LIGHT_LIBRARY" = 1 ]; then
-    python3 /usr/lib/ideck/steam_prefs.py --light || true
+    python3 -S /usr/lib/ideck/steam_prefs.py --light || true
 fi
 
 args=(-noverifyfiles)
@@ -80,6 +89,10 @@ args=(-noverifyfiles)
 # (run 45183440240: sign-in window 60.5 s vs 60.6 s, 7 vs 8 processes).
 # Small Mode: a plain list of games instead of the library and store pages.
 [ "$IDECK_STEAM_SMALL" = 1 ] && args+=(steam://open/minigameslist)
+# A CI run's own options (steam.configure "steam_args"): words of letters,
+# digits and = , . _ / : + - that start with a dash.
+read -r -a extra_args <<< "$IDECK_STEAM_ARGS"
+args+=("${extra_args[@]}")
 
 # Steam compiles Vulkan shaders in the background (fossilize_replay). Under
 # emulation that takes all vCPUs away from the Steam UI and games, so those
