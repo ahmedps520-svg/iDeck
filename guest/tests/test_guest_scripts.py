@@ -252,7 +252,7 @@ class WebHelperShim(unittest.TestCase):
 
     SHIM = ROOT / "guest" / "rootfs" / "usr" / "lib" / "ideck" / "steam-path" / "taskset"
 
-    def run_shim(self, extra, delay=None):
+    def run_shim(self, extra):
         import shutil
         import subprocess
         sh = shutil.which("sh")
@@ -262,25 +262,11 @@ class WebHelperShim(unittest.TestCase):
             helper = Path(d) / "steamwebhelper"
             helper.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
             helper.chmod(0o755)
-            # A sleep that only says how long it was asked to wait.
-            sleep = Path(d) / "sleep"
-            sleep.write_text('#!/bin/sh\nprintf "sleep %s\\n" "$1"\n')
-            sleep.chmod(0o755)
-            env = {**os.environ, "IDECK_STEAM_WEBHELPER_ARGS": extra, "PATH": d + os.pathsep + os.environ["PATH"]}
-            env.pop("IDECK_STEAM_WEBHELPER_DELAY", None)
-            if delay is not None:
-                env["IDECK_STEAM_WEBHELPER_DELAY"] = delay
             r = subprocess.run([sh, str(self.SHIM), "0x7c", str(helper), "--steam-own", "--x=y z"],
-                               capture_output=True, text=True, env=env)
+                               capture_output=True, text=True,
+                               env={**os.environ, "IDECK_STEAM_WEBHELPER_ARGS": extra})
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout.splitlines()
-
-    def test_a_ci_runs_delay_comes_before_the_web_helper(self):
-        plain = ["--steam-own", "--x=y z", "--disk-cache-size=536870912"]
-        self.assertEqual(self.run_shim("", "8"), ["sleep 8"] + plain)
-        # Nothing but a whole number of seconds waits.
-        for delay in (None, "", "0", "x", "1x", "-1", "1.5"):
-            self.assertEqual(self.run_shim("", delay), plain, delay)
 
     def test_cache_limit_comes_after_steams_switches(self):
         self.assertEqual(self.run_shim(""), ["--steam-own", "--x=y z", "--disk-cache-size=536870912"])

@@ -462,7 +462,7 @@ With the script taken from the cache, what is left of a start is mostly Steam's 
 
 - Steam does this when its web helper does not come up in time. It happened once before, in runtime 0.1.16's release run, in the start after the Zink check.
 - It did not happen in the runs with the launcher's switch alone (47708045298 with 15 starts, 47715513817 with 5, 47726352704 with 8), and not in the iPad's logs: in the four Steam starts kept from builds 30 to 42 the helper was launched once, 1.5 to 5.1 s after Steam's own start.
-- This run was on the slowest kind of CI machine, had changed V8's flags six times, and QEMU's translation buffer was 95% full by then (it is emptied and everything translated again when it fills). The run kept none of Steam's own logs, so which of these made the helper late is not known. How little time the helper has is in the next section.
+- This run was on the slowest kind of CI machine, had changed V8's flags six times, and QEMU's translation buffer was 95% full by then (it is emptied and everything translated again when it fills). The run kept none of Steam's own logs, so which of these it was is not known. A later run made the helper late on purpose and got no second launch (two sections down).
 - The boot test now records the launches of the web helper for every start (`webhelper_launches`) and keeps Steam's own log files (`steamlog-*` in the artifact).
 
 ## A start, second by second: Steam's own logs (CI, 2026-12-07)
@@ -503,22 +503,56 @@ Steam keeps logs of its own in `~/.local/share/Steam/logs`. After the shutdown t
 - Times printed by the web helper itself are exact (`STARTUP BrowserCreated t=6.659`). Lines the client writes are stamped when it writes them out, seconds late at times.
 - Four things in a row make the start: Steam until it launches the helper (3.5 to 5.6 s), Chromium until it has a browser (6.3 to 8.4 s), the first page (2.3 to 3.9 s), and Steam's JavaScript (10 to 15 s).
 
-**Steam gives its web helper 10 s.** A helper that has no browser 10 s after its launch is launched again.
-
-- In the V8 run above the second launches came 10.1, 10.3 and 10.2 s after the first.
-- In run 47726352704 the first browser came 6.3 to 8.4 s after the launch in the warm starts and the one with an empty file cache. That leaves 1.6 to 3.7 s on such a machine.
-- What uses the 6.3 to 8.4 s: Chromium is up about 4.5 s after the launch, Steam asks for the browser at about 5.4 s, and the helper has it 1.1 to 1.5 s later.
-
 **A minidump at every start.** The iPad's logs of build 42 showed an upload at every start; the answer is always `Discarded=1`.
 
 - Steam's log names the place: `html_chrome.cpp (622) : CefCrashReportingEnabled()`, an assert in the web helper once Chromium is up.
 - In CEF's source (`libcef/common/crash_reporting.cc`, branch 6478) crash reporting is on only if a file `crash_reporter.cfg` lies next to the program. Steam for Linux has none there, so the assert fails at every start, and Steam writes a dump of the helper and uploads it: 1.0 s here, 2.4 s on the iPad, at the moment the first browser is asked for.
-- iDeck does not put such a file there. Steam has an option of its own for the web helper's crash reporting, `-cef-disable-breakpad`; the next run measures it.
+- iDeck does not put such a file there.
 
-**iDeck's launcher took 1.9 to 2.7 s before Steam's first line** on such a machine. Most of it was Python starting twice: once to check that Steam is installed (`steam_bootstrap.py --check`, with the imports of a downloader) and once to set Steam's light settings.
+**iDeck's launcher took 1.7 to 2.7 s before Steam's first line** in that run. Most of it was Python starting twice: once to check that Steam is installed (`steam_bootstrap.py --check`, with the imports of a downloader) and once to set Steam's light settings.
 
-- The check is now a shell function (`steam-installed.sh`): the client binary is there, executable and an AArch64 ELF file, the layout is the current one, and the bootstrap's state file says "installed" and "full". It says yes only where the Python check does; a test runs both on the same cases. When it says no, the launcher asks Python before it installs anything.
-- `steam_prefs.py` imports `os` and `sys` only and runs without `site`. It still runs before Steam: Steam reads `localconfig.vdf` at its start and writes it back when it ends.
+## A launcher without Python, and two Steam options that change nothing (CI, 2026-12-07, runtime 0.1.18)
+
+**The launcher** (`ideck-steam-launch`):
+
+- The install check is a shell function now (`steam-installed.sh`): the client binary is there, executable and a little-endian AArch64 ELF file, the layout is the current one, and the bootstrap's state file says "installed" and "full". It says yes only where the Python check does; a test runs both on the same cases on Linux. When it says no, the launcher asks Python before it installs anything.
+- `steam_prefs.py` imports `os` and `sys` only and runs without Python's `site` module. It still runs before Steam: Steam reads `localconfig.vdf` at its start and writes it back when it ends.
+
+Seconds from systemd's "Started" line to Steam's first line, every Steam start of a run:
+
+| Run | Linux up in | Launcher | Starts |
+|---|---|---|---|
+| 47708045298, before | 16.2 s | 0.82 to 2.10 s, median 1.03 s | 19 |
+| 47734362355, after | 15.4 s | 0.22 to 0.65 s, median 0.28 s | 12 |
+| 47715513817, 47715964536 and 47726352704, before, slower machines | 20.7 to 24.3 s | 1.46 to 3.04 s | 37 |
+
+About 0.7 s less on a fast CI machine. The change has not run on a slow one yet; before it, such a machine needed about twice as long as a fast one.
+
+**Run 47734362355** (commit 61fe028, one machine, Linux up in 15.4 s, 4 vCPUs, software-drawn UI). Steam's own options reach it through `steam.configure` (`steam_args`), as Chromium's do.
+
+| Start, in this order | Changed | First picture | Window | Jump lookups |
+|---|---|---|---|---|
+| `base` | | 17.9 s | 19.4 s | 646 million |
+| `cold` | Linux's file cache emptied | 22.6 s | 24.1 s | 675 million |
+| `nobreakpad` | `-cef-disable-breakpad` | 16.4 s | 18.0 s | 649 million |
+| `nobreakpad-again` | `-cef-disable-breakpad` | 16.4 s | 16.4 s | 631 million |
+| `late-nolimit` | the web helper starts 8 s late; `-cef-disable-hang-timeouts` | 22.5 s | 25.5 s | 644 million |
+| `late` | the web helper starts 8 s late | 22.5 s | 24.0 s | 634 million |
+| `base-again` | | 17.9 s | 19.4 s | 646 million |
+
+The screen is looked at every 1.5 s, so the times come in steps. Typing 150 letters cost 28.4 and 28.7 CPU-seconds, text drawn. All 12 Steam starts of the run launched the web helper once.
+
+- **`-cef-disable-breakpad` is not used.** Steam passes Chromium's `--disable-breakpad` to the web helper for it. The assert still fails and the minidump is still uploaded (4.3 and 4.1 s after Steam's first line, as without the option). The same amount of guest code ran; one step of time is within what two equal starts differ by.
+- **`-cef-disable-hang-timeouts` is not used.** Steam passes `--disable-hang-monitor --disable-gpu-watchdog` for it: Chromium's own checks for a page or a GPU process that stopped answering. Nothing in any log here shows one of those checks firing.
+- **A web helper that starts 8 s late is not launched a second time**, with the option or without (a `sleep` in `steam-path/taskset` for these two rows; it is removed again).
+  - Steam asked for the first browser when the helper answered, 8 s after the launch, asked again 2 to 3 s later (`RetryCreateBrowser` in `steamui_html.txt`) and had the browser 10.2 s after the launch.
+  - Steam also asked a second time in both starts with an empty file cache of the two runs that kept the log, and had its answer right after.
+  - Less the 8 s, these two starts were 3.4 s shorter than `base`: Steam's own start-up was done before the helper began, and the helper then needed 8.4 and 8.5 s to the sign-in window instead of 9.3 to 12.2 s. In a normal start both work at the same time.
+- **What made Steam launch a second helper in the V8 run is still not known.** There the second launches came 10.1 to 10.3 s after the first. A first browser 10.2 s after the launch did not do it here.
+
+**Default from runtime 0.1.18:** the launcher as above. No option was added to Steam's command line.
+
+**Not measured:** anything on the iPad.
 
 ## Logged on the iPad from build 34
 
@@ -551,7 +585,7 @@ Ordered by expected gain. None of these has been measured yet.
    - per-game `TSOEnabled=0`, which FEX itself calls unstable;
    - `DiskCache`, FEX's code cache (FEX 2609; Valve enabled it for Proton Experimental ARM).
    - Open question: whether the FEX that Steam's ARM64 client runs reads these files. Needs a game test on the device.
-2. **Steam launch flags.** `-cef-disable-hang-timeouts`, `-cef-in-process-gpu`, `-cef-disable-site-isolation` and `-cef-disable-js-logging` exist in the client's option list. Each one needs an A/B run on the device; any of them could crash the web helper. In CI neither the site-isolation and logging flags nor Chromium's `--in-process-gpu` changed anything (the two sections on switches above).
+2. **Steam launch flags.** `-cef-disable-hang-timeouts`, `-cef-in-process-gpu`, `-cef-disable-site-isolation` and `-cef-disable-js-logging` exist in the client's option list. In CI none of them changed anything, and neither did `-cef-disable-breakpad` or Chromium's `--in-process-gpu` (the sections on switches and on Steam's options above). From runtime 0.1.18's release run the boot test lists the options the installed client contains (`steam-options.txt` in the artifact).
 3. ~~Keep Steam's UI idle while a game runs.~~ Done in build 29 by minimising Steam's windows and running `steamwebhelper` at nice 19 (see above). Not done: starting Steam with `-silent` once signed in. That would skip building the library window at startup, but CI cannot test it without an account.
    - Steam's own **Low Performance Mode** (Settings › Library) turns off the library's animations and blur. In the client it is the setting `library_low_perf_mode`, which also turns on with `accessibility_reduce_motion`; steamclient stores it as `LibraryLowPerfMode`. It is per account, so CI cannot test it. iDeck sets it before each start, with Low Bandwidth Mode (build 34) and, from runtime 0.1.15, Reduce Motion and no news window ([STEAM](STEAM.md#steams-own-light-settings-runtime-0115)).
 4. **`-noshaders` / no shader pre-caching.** Fossilize already runs at idle priority. Under MoltenVK the host compiles shaders anyway, so pre-caching is probably wasted work.

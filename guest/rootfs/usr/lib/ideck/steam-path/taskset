@@ -50,13 +50,6 @@ if [ "$#" -ge 2 ] && [ "${2##*/}" = steamwebhelper ]; then
         set -- "$@" "$(printf '%s' "$extra" | tr '+' ' ')"
     done
     set +f
-    # CI only (steam.configure "webhelper_delay_s"): a web helper that comes
-    # up late. Steam starts it a second time when it has not come up 10 s
-    # after the first launch.
-    case "${IDECK_STEAM_WEBHELPER_DELAY:-0}" in
-        '' | 0 | *[!0-9]*) ;;
-        *) sleep "$IDECK_STEAM_WEBHELPER_DELAY" ;;
-    esac
     exec "$@"
 fi
 exec /usr/bin/taskset "$@"

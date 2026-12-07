@@ -26,17 +26,15 @@ IDECK_STEAM_WEBHELPER_GL=
 # always gives it. None here: a CI A/B run sets them through steam.env to
 # measure one.
 IDECK_STEAM_WEBHELPER_ARGS=
-# CI only: extra options for the Steam client itself, and seconds
-# steam-path/taskset waits before it starts the web helper.
+# The same for the Steam client itself: extra options of a CI A/B run.
 IDECK_STEAM_ARGS=
-IDECK_STEAM_WEBHELPER_DELAY=0
 if [ -r /var/lib/ideck/steam.env ]; then
     # shellcheck disable=SC1091
     . /var/lib/ideck/steam.env
 fi
 # Read by steam-path/taskset when it starts steamwebhelper ("zink": the web
 # helper's OpenGL runs on Vulkan through Mesa's Zink; experimental).
-export IDECK_STEAM_WEBHELPER_GL IDECK_STEAM_WEBHELPER_ARGS IDECK_STEAM_WEBHELPER_DELAY
+export IDECK_STEAM_WEBHELPER_GL IDECK_STEAM_WEBHELPER_ARGS
 
 # Steam's steamwebhelper.sh pins Steam's UI to CPUs 2-6 (taskset 0x7c), the
 # big cores of Valve's Steam Frame: 2 of 4 vCPUs here. The taskset in
@@ -87,6 +85,8 @@ args=(-noverifyfiles)
 # Not used: -cef-disable-site-isolation -cef-force-opaque-backgrounds
 # -cef-disable-js-logging -cef-disable-logging made no difference in CI
 # (run 45183440240: sign-in window 60.5 s vs 60.6 s, 7 vs 8 processes).
+# Neither did -cef-disable-breakpad (the minidump Steam uploads at every
+# start is still made) or -cef-disable-hang-timeouts (run 47734362355).
 # Small Mode: a plain list of games instead of the library and store pages.
 [ "$IDECK_STEAM_SMALL" = 1 ] && args+=(steam://open/minigameslist)
 # A CI run's own options (steam.configure "steam_args"): words of letters,

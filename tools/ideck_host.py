@@ -276,9 +276,9 @@ def steam_start_marks(journal: str) -> dict:
       if the "Started" line is not in this part of the journal.
     webhelper_launches: after Steam's first line, each launch of the web
       helper (Valve's steamwebhelper.sh prints one line per launch). More
-      than one: Steam started the helper again, which it does when the first
-      has not come up 10 s after its launch. The times of such a start are
-      not those of a normal one.
+      than one: Steam started the helper again, 10 s after the launch
+      before, because the first did not come up for it. The times of such
+      a start are not those of a normal one.
     dump_uploads: after Steam's first line, each upload of a minidump. One
       per web helper is usual on Linux: the helper asserts
       CefCrashReportingEnabled() once Chromium is up (html_chrome.cpp), and
@@ -428,28 +428,31 @@ def parse_jit_info(text: str) -> dict:
 # Steam's own logs (run 47726352704, a slow machine, warm starts) put the
 # first browser 6.3 to 8.4 s after the helper's launch: Chromium is up after
 # about 4.5 s, Steam asks for the browser 5.4 s after the launch, and the
-# helper has it 1.1 to 1.5 s later. Steam launches the helper again 10 s
-# after a launch that has no browser yet, so 1.6 to 3.7 s were left.
+# helper has it 1.1 to 1.5 s later.
+#
+# Two options of Steam itself, measured and not used (run 47734362355,
+# steam.configure "steam_args"; windows of 16.4 to 19.4 s with and without,
+# 631 to 649 million jump lookups):
+#   -cef-disable-breakpad gives the helper Chromium's --disable-breakpad.
+#     The helper still asserts CefCrashReportingEnabled() at every start
+#     (CEF has it only with a crash_reporter.cfg next to the binary, which
+#     Steam for Linux does not ship), and Steam still uploads a minidump
+#     for it.
+#   -cef-disable-hang-timeouts gives it --disable-hang-monitor and
+#     --disable-gpu-watchdog, Chromium's own checks. It is not what makes
+#     Steam launch the helper a second time.
+# In that run a helper that started 8 s late (a sleep in steam-path/taskset,
+# since removed) was not launched again: Steam asked for the browser when
+# the helper answered, 8 s after the launch, asked once more 2 to 3 s
+# later (RetryCreateBrowser in steamui_html.txt, as in every start with an
+# empty file cache) and had it 10.2 s after the launch. What exactly makes
+# Steam launch a second helper is not known.
 #
 # Each row: a label, what steam.configure gets besides the usual, and
-# whether Linux's file cache is emptied first. The rows of this run:
-#   nobreakpad: Steam's -cef-disable-breakpad. The web helper asserts
-#     CefCrashReportingEnabled() at every start (CEF has it only with a
-#     crash_reporter.cfg next to the binary, which Steam for Linux does not
-#     ship) and Steam writes and uploads a minidump for it, at the moment
-#     the first browser is asked for.
-#   late-nolimit, late: the helper starts 8 s late (steam-path/taskset
-#     waits), with and without Steam's -cef-disable-hang-timeouts. "late"
-#     is expected to end in a second launch; the row after it shows whether
-#     Steam is back to normal.
-LATE_HELPER_S = 8
+# whether Linux's file cache is emptied first.
 LIGHT_AB = [
     ("base", {}, False),
     ("cold", {}, True),
-    ("nobreakpad", {"steam_args": "-cef-disable-breakpad"}, False),
-    ("nobreakpad-again", {"steam_args": "-cef-disable-breakpad"}, False),
-    ("late-nolimit", {"webhelper_delay_s": LATE_HELPER_S, "steam_args": "-cef-disable-hang-timeouts"}, False),
-    ("late", {"webhelper_delay_s": LATE_HELPER_S}, False),
     ("base-again", {}, False),
 ]
 # Seconds a row waits for its window: a start that launches its helper twice
@@ -1288,7 +1291,7 @@ def main() -> int:
             for label, options, cold in LIGHT_AB:
                 # steam.configure writes every setting each time: what a
                 # row does not name is back at its default.
-                options = {"webhelper_args": "", "steam_args": "", "webhelper_delay_s": 0, **options}
+                options = {"webhelper_args": "", "steam_args": "", **options}
                 res = restart_timing(f"light-{label}", options, cold=cold, limit_s=LIGHT_WINDOW_LIMIT_S)
                 try:
                     helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []

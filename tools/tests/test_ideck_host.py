@@ -172,18 +172,13 @@ class LightAb(unittest.TestCase):
         self.assertEqual((h.LIGHT_AB[0][1:], h.LIGHT_AB[-1][1:]), (({}, False), ({}, False)))
         for label, options, cold in h.LIGHT_AB:
             self.assertIsInstance(cold, bool, label)
-            self.assertLessEqual(set(options), {"webhelper_args", "steam_args", "webhelper_delay_s"}, label)
-            # guest/agent/agent.cpp: 0 to 60 s.
-            self.assertIn(options.get("webhelper_delay_s", 0), range(0, 61), label)
+            self.assertLessEqual(set(options), set(dashes), label)
             for key, n in dashes.items():
                 words = options.get(key, "")
                 self.assertLessEqual(len(words), 512, label)
                 for word in (words.split(" ") if words else []):
                     self.assertTrue(word.startswith("-" * n) and len(word) > n, (label, word))
                     self.assertLessEqual(set(word), allowed, (label, word))
-        # A late helper must be past the 10 s Steam gives it on any machine:
-        # the first browser came 3 s after the launch at the earliest.
-        self.assertGreaterEqual(h.LATE_HELPER_S + 3, 11)
         self.assertGreater(h.LIGHT_WINDOW_LIMIT_S, 107 * 2)
         # Typing is measured after starts that exist and are not cold.
         warm = {label for label, _, cold in h.LIGHT_AB if not cold}

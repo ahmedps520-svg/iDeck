@@ -304,12 +304,6 @@ Reply execute_slow(const Job& job) {
             if (!agent::valid_option_words(extra, 1)) return fail("steam_args: options starting with - only");
             env += "IDECK_STEAM_ARGS=\"" + extra + "\"\n";
         }
-        // CI only: steam-path/taskset waits this many seconds before it
-        // starts steamwebhelper, which is what Steam sees on a machine too
-        // slow for the 10 s it gives its web helper.
-        const int64_t delay = a["webhelper_delay_s"].as_int(0);
-        if (delay < 0 || delay > 60) return fail("webhelper_delay_s: 0 to 60");
-        if (delay > 0) env += "IDECK_STEAM_WEBHELPER_DELAY=" + std::to_string(delay) + "\n";
         // /var/lib/ideck is read by the launcher; the copy on the library
         // disk survives runtime updates (system disk replacement).
         const std::string paths[] = {std::string(kStateDir) + "/steam.env", "/home/.ideck/steam.env"};

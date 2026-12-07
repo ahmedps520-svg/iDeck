@@ -939,6 +939,47 @@ rows. Linux up in 23.7 s, Steam's window 570.5 s after the boot. Table in
 - In the iPad's logs kept in `dist/device-logs` (builds 30 to 42, four Steam
   starts) the web helper was launched once per start.
 
+### CI, 2026-12-07: runtime 0.1.17 checked again, with Steam's own logs (run 47726352704)
+
+Commit e9e270f, an unpublished 0.1.18 image that is 0.1.17 with the standing
+test rows. The slowest kind of CI machine: Linux up in 24.3 s, Steam's
+window 603.0 s after the boot. Tables in
+[PERFORMANCE](PERFORMANCE.md#a-start-second-by-second-steams-own-logs-ci-2026-12-07).
+
+- Window after 37.9 and 35.0 s warm, 44.3 s with an empty file cache;
+  681 to 710 million jump lookups. Typing 38.7 and 38.3 CPU-seconds, text
+  drawn.
+- All eight Steam starts launched the web helper once. The code cache held
+  the 34,352,000-byte entry after the run.
+- The boot test now copies Steam's own logs out of the disk image (30 files
+  here). They give a start second by second, and the place of the assert
+  behind the minidump Steam uploads at every start
+  (`CefCrashReportingEnabled()` in the web helper).
+- Only `provision` is not ok, as in every CI run.
+
+### CI, 2026-12-07: launcher without Python, two Steam options (run 47734362355)
+
+Commit 61fe028, an unpublished 0.1.18 image. Linux up in 15.4 s, Steam's
+window 381.3 s after the boot. Table in
+[PERFORMANCE](PERFORMANCE.md#a-launcher-without-python-and-two-steam-options-that-change-nothing-ci-2026-12-07-runtime-0118).
+
+- **Launcher:** 0.22 to 0.65 s from the service's start to Steam's first
+  line in the 12 Steam starts (median 0.28 s). Run 47708045298, on a machine
+  as fast, had 0.82 to 2.10 s (median 1.03 s) in 19 starts.
+- Window after 19.4 and 19.4 s warm, 24.1 s with an empty file cache.
+  Typing 28.4 and 28.7 CPU-seconds, text drawn. One launch of the web helper
+  in each of the 12 starts.
+- `-cef-disable-breakpad`: 18.0 and 16.4 s, the minidump still uploaded.
+  Not used.
+- `-cef-disable-hang-timeouts` with a web helper started 8 s late: 25.5 s;
+  the same without the option: 24.0 s. One launch of the helper in both.
+  Not used, and the late start is taken out of the launcher again.
+- `ci.yml` for that commit failed in its two Linux jobs (run 47734348003):
+  the new test expected the Python install check to refuse a big-endian
+  AArch64 binary, which it accepts and the shell check passes on to it.
+  The test was wrong, not the launcher. Run 47735148516 (commit 0d7ec89)
+  passed on all four systems.
+
 ### iOS app builds (`ios.yml`)
 
 | Attempt | Result | Fix |
