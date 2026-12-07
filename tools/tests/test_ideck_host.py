@@ -377,6 +377,12 @@ class BootAb(unittest.TestCase):
                         {"created": 6.7, "shared_loaded": 9.0, "login_created": 19.0}]})
         self.assertEqual(h.steam_log_starts("", ""), {"browser_requested_s": [], "helpers": []})
 
+    def test_option_words_of_a_binary(self):
+        binary = (b"\x7fELF\x00-cef-disable-breakpad\x00-silent\x00--two-dashes\x00text with -inline\x00"
+                  b"-UPPER\x00-x\x00-no_cef-sandbox\x00%s -tail")
+        self.assertEqual(h.option_words(binary), {"-cef-disable-breakpad", "-silent", "-no_cef-sandbox"})
+        self.assertEqual(h.option_words(b""), set())
+
 
 class SteamWindowSettled(unittest.TestCase):
     def test_static_page_settles(self):

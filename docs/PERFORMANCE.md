@@ -458,12 +458,67 @@ With the script taken from the cache, what is left of a start is mostly Steam's 
 - **V8 takes nothing from a code cache made with other flags.** The start after each change of `--js-flags` compiled everything again: 56 to 58 s, and 87 s with `--always-sparkplug`, which also makes baseline code for all of it. Each row above is the start after that one.
 - **Old entries stay in the cache.** Chromium stores the compiled code under a checksum of its bytes, and the copy made with other flags is not removed. After four sets of flags the code cache held 178 MB, four copies of everything. A Steam client update that changes `sp.js` does the same once. The cache's limit of 512 MiB clears the oldest.
 
-**The end of that run is not usable, and not explained.** From the start with an emptied file cache on, Steam launched its web helper a second time 10 s after the first. The window then took 107 and 90 s in the next two starts, the Zink check never drew a window (13 launches, 10 s apart), and the start after it did not come up.
+**The end of that run is not usable.** From the start with an emptied file cache on, Steam launched its web helper a second time 10 s after the first. The window then took 107 and 90 s in the next two starts, the Zink check never drew a window (13 launches, 10 s apart), and the start after it did not come up.
 
 - Steam does this when its web helper does not come up in time. It happened once before, in runtime 0.1.16's release run, in the start after the Zink check.
-- It did not happen in the two runs with the launcher's switch alone (47708045298 with 15 starts, 47715513817 with 5), and not in the iPad's logs: in the four Steam starts kept from builds 30 to 42 the helper was launched once, 1.5 to 5.1 s after Steam's own start.
-- This run was on the slowest kind of CI machine, had changed V8's flags six times, and QEMU's translation buffer was 95% full by then (it is emptied and everything translated again when it fills). Which of these it was is not known.
-- The boot test now records the launches of the web helper for every start (`webhelper_launches`) and keeps Steam's own log files (`steamlog-*` in the artifact), so the next time it happens there is more to read than the journal.
+- It did not happen in the runs with the launcher's switch alone (47708045298 with 15 starts, 47715513817 with 5, 47726352704 with 8), and not in the iPad's logs: in the four Steam starts kept from builds 30 to 42 the helper was launched once, 1.5 to 5.1 s after Steam's own start.
+- This run was on the slowest kind of CI machine, had changed V8's flags six times, and QEMU's translation buffer was 95% full by then (it is emptied and everything translated again when it fills). The run kept none of Steam's own logs, so which of these made the helper late is not known. How little time the helper has is in the next section.
+- The boot test now records the launches of the web helper for every start (`webhelper_launches`) and keeps Steam's own log files (`steamlog-*` in the artifact).
+
+## A start, second by second: Steam's own logs (CI, 2026-12-07)
+
+Steam keeps logs of its own in `~/.local/share/Steam/logs`. After the shutdown the boot test copies them out of the disk image (`steamlog-*` in the artifact) and reads Steam's start-up marks from two of them (`steam_starts` in `report.json`).
+
+**Runtime 0.1.17 as published, on the slowest kind of CI machine** (run 47726352704, Linux up in 24.3 s):
+
+| Start | Window | Jump lookups | Launches of the web helper |
+|---|---|---|---|
+| `base` | 37.9 s | 686 million | 1 |
+| `cold` (Linux's file cache emptied) | 44.3 s | 710 million | 1 |
+| `base-again` | 35.0 s | 681 million | 1 |
+| profiled | 34.9 s | | 1 |
+
+- All eight Steam starts of the run launched the web helper once, 3.5 to 5.6 s after Steam's first line.
+- Typing 150 letters cost 38.7 and 38.3 CPU-seconds, and the text was drawn.
+- The code cache held the 34,352,000-byte entry afterwards; the whole cache folder 228 files and 59.4 MB.
+
+**One warm start of that run** (`base-again`), in seconds after Steam's first line. The window time in the table also counts stopping the Steam before it (4.7 s) and 3 s in which the picture has to stay the same.
+
+| Second | What happens |
+|---|---|
+| −2.4 | systemd starts `ideck-steam.service`: iDeck's launcher runs |
+| 0 | Steam's first line |
+| 0.1 to 1.5 | a second `steam` process for the update window (`-child-update-ui`) starts and ends |
+| 2.7 to 3.1 | `steamsysinfo` asks which GPU there is |
+| 3.8 | Steam launches the web helper |
+| 7.1 to 8.2 | Steam starts `steam-runtime-launcher-service`, which the ARM64 client does not have, and gives it up |
+| 8.9 to 9.9 | a minidump is uploaded to Valve (below) |
+| 9.2 | Steam asks the web helper for its first browser |
+| 10.5 | the helper has it, 6.7 s after its launch |
+| 12.8 | the page that holds Steam's JavaScript has loaded |
+| 12.8 to 22.8 | that JavaScript runs on one thread: 6 to 9 s until it is connected to the client, then the 2.7 to 3.8 s Steam's log calls "Init - Before Login" (all warm starts of the run) |
+| 22.8 | the sign-in window is created |
+| about 25 | its first picture |
+
+- Times printed by the web helper itself are exact (`STARTUP BrowserCreated t=6.659`). Lines the client writes are stamped when it writes them out, seconds late at times.
+- Four things in a row make the start: Steam until it launches the helper (3.5 to 5.6 s), Chromium until it has a browser (6.3 to 8.4 s), the first page (2.3 to 3.9 s), and Steam's JavaScript (10 to 15 s).
+
+**Steam gives its web helper 10 s.** A helper that has no browser 10 s after its launch is launched again.
+
+- In the V8 run above the second launches came 10.1, 10.3 and 10.2 s after the first.
+- In run 47726352704 the first browser came 6.3 to 8.4 s after the launch in the warm starts and the one with an empty file cache. That leaves 1.6 to 3.7 s on such a machine.
+- What uses the 6.3 to 8.4 s: Chromium is up about 4.5 s after the launch, Steam asks for the browser at about 5.4 s, and the helper has it 1.1 to 1.5 s later.
+
+**A minidump at every start.** The iPad's logs of build 42 showed an upload at every start; the answer is always `Discarded=1`.
+
+- Steam's log names the place: `html_chrome.cpp (622) : CefCrashReportingEnabled()`, an assert in the web helper once Chromium is up.
+- In CEF's source (`libcef/common/crash_reporting.cc`, branch 6478) crash reporting is on only if a file `crash_reporter.cfg` lies next to the program. Steam for Linux has none there, so the assert fails at every start, and Steam writes a dump of the helper and uploads it: 1.0 s here, 2.4 s on the iPad, at the moment the first browser is asked for.
+- iDeck does not put such a file there. Steam has an option of its own for the web helper's crash reporting, `-cef-disable-breakpad`; the next run measures it.
+
+**iDeck's launcher took 1.9 to 2.7 s before Steam's first line** on such a machine. Most of it was Python starting twice: once to check that Steam is installed (`steam_bootstrap.py --check`, with the imports of a downloader) and once to set Steam's light settings.
+
+- The check is now a shell function (`steam-installed.sh`): the client binary is there, executable and an AArch64 ELF file, the layout is the current one, and the bootstrap's state file says "installed" and "full". It says yes only where the Python check does; a test runs both on the same cases. When it says no, the launcher asks Python before it installs anything.
+- `steam_prefs.py` imports `os` and `sys` only and runs without `site`. It still runs before Steam: Steam reads `localconfig.vdf` at its start and writes it back when it ends.
 
 ## Logged on the iPad from build 34
 

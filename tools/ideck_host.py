@@ -535,6 +535,20 @@ CACHE_DIR = "/home/deck/.local/share/Steam/config/htmlcache"
 # Steam's own log files, copied out of the disk image after the shutdown.
 STEAM_LOGS = "/home/deck/.local/share/Steam/logs"
 STEAM_LOG_MAX = 4 << 20
+# The client's programs that read launch options, wherever they are one
+# directory below Steam's own.
+STEAM_ROOT = "/home/deck/.local/share/Steam"
+STEAM_OPTION_FILES = {"steam", "steamui.so", "steamclient.so", "steamwebhelper"}
+STEAM_BINARY_MAX = 256 << 20
+
+
+def option_words(binary: bytes) -> set:
+    """The strings of a program that look like launch options: a string of
+    its own that is one dash and a lower-case word (-silent,
+    -cef-disable-breakpad). Steam compares its command line with such
+    strings, so an option that is not among them is one this client does not
+    know. Other strings of that shape (-nan) come along."""
+    return {w.decode("ascii") for w in re.findall(rb"(?<=\x00)-[a-z][a-z0-9_-]{2,48}(?=\x00)", binary)}
 
 
 def trace_switches(name: str, categories: str, seconds: int, ring: bool, more: str = "") -> str:
@@ -1417,6 +1431,21 @@ def main() -> int:
             # In the order of the starts of this run (Steam appends to them).
             report["steam_starts"] = steam_log_starts(steam_log("webhelper.txt"), steam_log("steamui_html.txt"))
             log("steam-starts", report["steam_starts"], ok=bool(report["steam_starts"]["helpers"]))
+
+            # The launch options this client knows. What is written elsewhere
+            # about Steam's options may be about another version or platform.
+            known: dict = {}
+            for rel, size in list_guest_tree([data, system], STEAM_ROOT, depth=1):
+                if (rel.rsplit("/", 1)[-1] in STEAM_OPTION_FILES and 0 < size <= STEAM_BINARY_MAX
+                        and re.fullmatch(r"[A-Za-z0-9._/-]+", rel)):
+                    raw = run / "steam-binary"
+                    if dump_guest_file([data, system], f"{STEAM_ROOT}/{rel}", raw):
+                        for word in option_words(raw.read_bytes()):
+                            known.setdefault(word, []).append(rel)
+                    raw.unlink(missing_ok=True)
+            (a.report / "steam-options.txt").write_text(
+                "".join(f"{word}  {' '.join(sorted(known[word]))}\n" for word in sorted(known)))
+            log("steam-options", {"options": len(known), "cef": sorted(w for w in known if w.startswith("-cef-"))})
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the
