@@ -450,9 +450,30 @@ def parse_jit_info(text: str) -> dict:
 #
 # Each row: a label, what steam.configure gets besides the usual, and
 # whether Linux's file cache is emptied first.
+#
+# The rows of this run are options the installed client really has
+# (steam-options.txt of run 47740656273). Two equal starts differ by up to
+# 2 s, so the set that is hoped to help alternates with plain starts:
+#   quiet: start-up work this client cannot use here. -no-child-update-ui
+#     (no second steam process for the update window), -disablelauncherservice
+#     (steam-runtime-launcher-service is not in the ARM64 client; Steam
+#     starts it, waits 1 s and gives up), -noipv6 (both IPv6 tests time out
+#     at every start), -vrskip (no SteamVR).
+#   nocrashmon, noassert: whether either stops the minidump of the web
+#     helper's assert at every start (dump_uploads).
+#   profile: what -profilestartup writes about Steam's own start.
+QUIET_STEAM = "-no-child-update-ui -disablelauncherservice -noipv6 -vrskip"
 LIGHT_AB = [
     ("base", {}, False),
     ("cold", {}, True),
+    ("quiet", {"steam_args": QUIET_STEAM}, False),
+    ("base-2", {}, False),
+    ("quiet-2", {"steam_args": QUIET_STEAM}, False),
+    ("base-3", {}, False),
+    ("quiet-3", {"steam_args": QUIET_STEAM}, False),
+    ("nocrashmon", {"steam_args": "-nocrashmonitor"}, False),
+    ("noassert", {"steam_args": "-noassert"}, False),
+    ("profile", {"steam_args": "-profilestartup"}, False),
     ("base-again", {}, False),
 ]
 # Seconds a row waits for its window: a start that launches its helper twice
