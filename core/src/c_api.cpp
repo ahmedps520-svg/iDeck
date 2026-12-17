@@ -90,6 +90,8 @@ const std::map<std::string, Handler>& handlers() {
              in.vulkan = a["vulkan"].as_bool(true);
              in.ram_file = a["ram_file"].as_bool(false);
              in.tb_cache_max_mb = u64(a, "tb_cache_max_mb");
+             in.va_free_mb = u64(a, "va_free_mb");
+             in.va_largest_mb = u64(a, "va_largest_mb");
              return plan_memory(in).to_json();
          }},
         {"memory.pressure",

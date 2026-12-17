@@ -179,14 +179,15 @@ TEST("memory: TCG cache grows into headroom, never past the limit") {
     in.app_limit_mb = 3400;
     p = plan_memory(in);
     CHECK_EQ(p.guest_mb, 3072u);
+    CHECK(p.vulkan);
     CHECK_EQ(p.tb_cache_mb, 768u);
     CHECK(p.guest_mb / 4 + p.tb_cache_mb + p.gpu_budget_mb + p.overhead_mb <= 3400u);
     // Nothing fits: the cache stays at its base size.
-    in.app_limit_mb = 2000;
+    in.app_limit_mb = 1600;
     in.ram_file = false;
     p = plan_memory(in);
     CHECK(!p.fits);
-    CHECK_EQ(p.tb_cache_mb, 256u);
+    CHECK_EQ(p.tb_cache_mb, 128u);
 }
 
 TEST("memory: the JIT's cache bound wins over headroom") {
@@ -229,10 +230,61 @@ TEST("memory: larger limits unlock larger tiers; entitlement gates >4 GiB") {
     CHECK_EQ(plan_memory(in).guest_mb, 5120u);
     in.increased_memory_limit = false;
     CHECK_EQ(plan_memory(in).guest_mb, 4096u);
-    in.app_limit_mb = 2000;
+    in.app_limit_mb = 1600;
     MemoryPlan tiny = plan_memory(in);
     CHECK(!tiny.fits);
-    CHECK_EQ(tiny.guest_mb, 2048u);
+    CHECK_EQ(tiny.guest_mb, 1024u);
+}
+
+TEST("memory: a 3 GB iPhone gets a 1 GiB Linux without Vulkan") {
+    // iPhone X, 8 Plus. Neither the RAM it reports nor the limit was
+    // measured by iDeck; 1400 MiB is an assumption below the 1520 MiB a
+    // developer reports for 3 GB devices (Apple forums, thread 826949).
+    MemoryInputs in;
+    in.physical_mb = 2960;
+    in.app_limit_mb = 1400;
+    in.cpus = 2;
+    in.ram_file = true;
+    MemoryPlan p = plan_memory(in);
+    CHECK(p.fits);
+    CHECK_EQ(p.guest_mb, 1024u);
+    CHECK_EQ(p.tb_cache_mb, 256u);
+    CHECK(!p.vulkan);
+    CHECK_EQ(p.hostmem_mb, 0u);
+    CHECK(p.guest_mb / 4 + p.tb_cache_mb + p.gpu_budget_mb + p.overhead_mb <= 1400u);
+    // A tighter limit first costs translated code, then the start.
+    in.app_limit_mb = 1200;
+    p = plan_memory(in);
+    CHECK(p.fits);
+    CHECK_EQ(p.tb_cache_mb, 128u);
+    in.app_limit_mb = 1000;
+    CHECK(!plan_memory(in).fits);
+    // 4 GB devices: the RAM cap allows 1.5 GiB.
+    in.physical_mb = 3840;
+    in.app_limit_mb = 2000;
+    p = plan_memory(in);
+    CHECK_EQ(p.guest_mb, 1536u);
+    CHECK(!p.vulkan);
+}
+
+TEST("memory: guest RAM and both views of the TCG cache fit the address space") {
+    MemoryInputs in;
+    in.physical_mb = 2960;
+    in.app_limit_mb = 1400;
+    in.cpus = 2;
+    in.ram_file = true;
+    // 1024 + 2 * 128 + 256 fits, 2 * 256 does not.
+    in.va_free_mb = 1600;
+    in.va_largest_mb = 1300;
+    MemoryPlan p = plan_memory(in);
+    CHECK(p.fits);
+    CHECK_EQ(p.tb_cache_mb, 128u);
+    // Room in total, but no gap large enough for guest RAM.
+    in.va_free_mb = 3000;
+    in.va_largest_mb = 1000;
+    CHECK(!plan_memory(in).fits);
+    in.va_largest_mb = 2000;
+    CHECK_EQ(plan_memory(in).tb_cache_mb, 256u);
 }
 
 TEST("memory: 8 GB iPhone or iPad Air fits 3 GiB only with file-backed guest RAM") {
@@ -242,7 +294,8 @@ TEST("memory: 8 GB iPhone or iPad Air fits 3 GiB only with file-backed guest RAM
     in.app_limit_mb = 3400;
     in.cpus = 4;
     MemoryPlan anon = plan_memory(in);
-    CHECK(!anon.fits);   // anonymous guest RAM: not even 2 GiB fits
+    CHECK_EQ(anon.guest_mb, 1536u);   // anonymous guest RAM: not even 2 GiB fits
+    CHECK(!anon.vulkan);
     in.ram_file = true;
     MemoryPlan p = plan_memory(in);
     CHECK(p.fits);

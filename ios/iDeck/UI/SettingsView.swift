@@ -28,8 +28,8 @@ struct SettingsView: View {
                 }
                 Picker("Linux memory", selection: $model.settings.guestMemoryMb) {
                     Text("Automatic").tag(UInt64(0))
-                    ForEach([UInt64(2048), 3072, 4096, 5120, 6144], id: \.self) { mb in
-                        Text("\(mb / 1024) GB" + ((runtime.plan?.allowedTiers.contains(mb) ?? true) ? "" : " (over limit)")).tag(mb)
+                    ForEach([UInt64(1024), 1536, 2048, 3072, 4096, 5120, 6144], id: \.self) { mb in
+                        Text(Format.guestMemory(mb) + ((runtime.plan?.allowedTiers.contains(mb) ?? true) ? "" : " (over limit)")).tag(mb)
                     }
                 }
                 Toggle("Vulkan (Venus)", isOn: $model.settings.vulkan)

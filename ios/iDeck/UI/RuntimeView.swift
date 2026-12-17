@@ -22,7 +22,7 @@ struct RuntimeView: View {
                              tint: runtime.metrics.steamRunning ? Theme.success : Theme.textSecondary)
                 }
                 HStack(spacing: 16) {
-                    StatTile(label: "Guest memory", value: runtime.plan.map { "\($0.guestMb / 1024) GB" } ?? "—",
+                    StatTile(label: "Guest memory", value: runtime.plan.map { Format.guestMemory($0.guestMb) } ?? "—",
                              detail: runtime.metrics.memTotalKB > 0 ? "\(Format.bytes(runtime.metrics.memUsedKB * 1024)) in use" : nil)
                     StatTile(label: "Guest CPU", value: Format.percent(runtime.metrics.cpuPercent),
                              detail: "\(runtime.metrics.perCore.count) vCPUs · TCG \(RuntimeController.edition == "jit" ? "JIT" : "interpreter")")

@@ -50,6 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// again. Returns @[buffer address, view address], or nil when either
 /// mapping fails.
 + (nullable NSArray<NSNumber *> *)jitPlacementForMegabytes:(NSUInteger)megabytes;
+/// Free address space in gaps of 64 MiB or more, and the largest gap, in
+/// bytes: @[total, largest]. Both 0 when the range is unknown.
+@property (class, nonatomic, readonly) NSArray<NSNumber *> *freeAddressSpace;
 /// Free address ranges of 256 MiB or more and mapped runs of 8 GiB or more,
 /// lowest first: "free 0x12a000000-0x180000000 (1376 MiB), mapped ...".
 @property (class, nonatomic, readonly) NSString *addressRangesSummary;

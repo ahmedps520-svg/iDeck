@@ -63,6 +63,7 @@ struct MemoryPlan: Codable, Equatable {
     var tbCacheMb: UInt64
     var gpuBudgetMb: UInt64
     var hostmemMb: UInt64
+    var vulkan: Bool
     var overheadMb: UInt64
     var limitMb: UInt64
     var fits: Bool
@@ -80,6 +81,9 @@ struct MemoryInputs: Codable {
     var vulkan: Bool
     var ramFile: Bool
     var tbCacheMaxMb: UInt64
+    /// Free address space and its largest gap (IDPlatform.freeAddressSpace).
+    var vaFreeMb: UInt64
+    var vaLargestMb: UInt64
 
     /// Largest TCG cache for the JIT edition on iPadOS 26 and later, where
     /// the debugger has to prepare the cache page by page: the size that is
@@ -91,14 +95,16 @@ struct MemoryInputs: Codable {
     /// os_proc_available_memory() reports plus the current footprint. Used by
     /// setup (before any download) and by every boot, so both see one plan.
     static func measured(_ s: Settings) -> MemoryInputs {
-        MemoryInputs(physicalMb: IDPlatform.physicalMemory >> 20,
+        let free = IDPlatform.freeAddressSpace
+        return MemoryInputs(physicalMb: IDPlatform.physicalMemory >> 20,
                      appLimitMb: (IDPlatform.availableMemory + IDPlatform.physFootprint) >> 20,
                      currentFootprintMb: IDPlatform.physFootprint >> 20,
                      increasedMemoryLimit: IDPlatform.hasIncreasedMemoryLimit,
                      userGuestMb: s.guestMemoryMb, cpus: s.profile.cpus, vulkan: s.vulkan,
                      ramFile: s.ramInFile,
                      tbCacheMaxMb: RuntimeController.edition == "jit" && IDPlatform.needsTXMJITProtocol
-                         ? preparedJITCacheMaxMb : 0)
+                         ? preparedJITCacheMaxMb : 0,
+                     vaFreeMb: free[0].uint64Value >> 20, vaLargestMb: free[1].uint64Value >> 20)
     }
 }
 

@@ -36,6 +36,12 @@ struct MemoryInputs {
     // Largest TCG code cache the JIT can use, in MiB; 0 = no bound. The iOS
     // app sets it where the debugger has to prepare the cache (iPadOS 26+).
     uint64_t tb_cache_max_mb = 0;
+    // Free address space of the app and its largest gap; 0 = not limited.
+    // Without the increased-memory-limit or extended-virtual-addressing
+    // entitlement, devices with 3 GB or less get an 11 GiB map, most of it
+    // taken (XNU pmap_max_64bit_offset, proc_apply_jit_and_jumbo_va_policies).
+    uint64_t va_free_mb = 0;
+    uint64_t va_largest_mb = 0;
 };
 
 struct MemoryPlan {
@@ -43,6 +49,7 @@ struct MemoryPlan {
     uint64_t tb_cache_mb = 0;     // -accel tcg,tb-size=
     uint64_t gpu_budget_mb = 0;   // reserved for host-side GPU allocations
     uint64_t hostmem_mb = 0;      // virtio-gpu hostmem window (address space)
+    bool vulkan = false;          // asked for, and the guest is large enough
     uint64_t overhead_mb = 0;     // QEMU + app + safety margin
     uint64_t limit_mb = 0;        // the limit the plan was fitted against
     bool fits = false;            // false: even the smallest tier is over budget

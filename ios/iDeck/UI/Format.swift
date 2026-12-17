@@ -17,6 +17,11 @@ enum Format {
         return f.string(from: seconds) ?? "—"
     }
 
+    /// Guest RAM: "4 GB", "1.5 GB".
+    static func guestMemory(_ mb: UInt64) -> String {
+        mb % 1024 == 0 ? "\(mb / 1024) GB" : String(format: "%.1f GB", Double(mb) / 1024)
+    }
+
     static func percent(_ v: Double) -> String { String(format: "%.0f%%", v) }
 }
 

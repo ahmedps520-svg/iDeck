@@ -501,7 +501,8 @@ final class RuntimeController: ObservableObject {
         warnings = plan.notes
         DiagLog.write("boot: runtime \(files.version), JIT CS_DEBUGGED \(IDPlatform.isDebuggerAttached) traced \(IDPlatform.isTraced), "
                       + "limit \(limitMb) MiB -> guest \(plan.guestMb) MiB, tb \(plan.tbCacheMb), hostmem \(plan.hostmemMb), "
-                      + "cpus \(s.profile.cpus), cpu \(s.cpuModel), vulkan \(s.vulkan)")
+                      + "cpus \(s.profile.cpus), cpu \(s.cpuModel), vulkan \(plan.vulkan); "
+                      + "free address space \(inputs.vaFreeMb) MiB, largest gap \(inputs.vaLargestMb) MiB")
         bootStartedAt = Date()
         for log in [Paths.qemuLog, Paths.consoleLog] { try? FileManager.default.removeItem(at: log) }
         startLogTail()
@@ -523,7 +524,7 @@ final class RuntimeController: ObservableObject {
                            refreshHz: s.refreshHz, spiceSocket: Paths.spiceSocket.path,
                            qmpSocket: Paths.qmpSocket.path, controlSocket: Paths.controlSocket.path,
                            inputSocket: Paths.inputSocket.path, consoleLog: Paths.consoleLog.path)
-        cfg.vulkan = s.vulkan && !s.safeGraphics
+        cfg.vulkan = plan.vulkan && !s.safeGraphics
         if cfg.vulkan, let problem = RuntimeController.sharedMemory.problem {
             // Without blob memory every Venus blob fails (virtio-gpu
             // RESOURCE_CREATE_BLOB -> ERR_UNSPEC) and Vulkan programs in Linux
@@ -741,7 +742,7 @@ final class RuntimeController: ObservableObject {
                 let dir = Paths.ensure(container.appendingPathComponent("tmp", isDirectory: true))
                 env["XDG_RUNTIME_DIR"] = dir.path
             }
-        } else if settings.vulkan {
+        } else if plan?.vulkan ?? settings.vulkan {
             warnings.append("No app group in the signing profile and no file fallback: Vulkan (Venus) blob memory will fail.")
         }
         return env
@@ -1062,7 +1063,7 @@ final class RuntimeController: ObservableObject {
         guard let agent else { return }
         let s = settings
         // GPU drawing needs Venus in Linux; otherwise Steam stays on software.
-        let gpuUI = s.steamGpuUI && s.vulkan && !s.safeGraphics
+        let gpuUI = s.steamGpuUI && (plan?.vulkan ?? s.vulkan) && !s.safeGraphics
         let software = s.steamSoftwareUI && !gpuUI
         let options: [String: Any] = ["bigpicture": s.steamBigPicture, "beta": s.steamBeta,
                                       "cef_software": software, "webhelper_zink": gpuUI,

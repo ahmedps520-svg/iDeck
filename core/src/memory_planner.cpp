@@ -14,12 +14,24 @@ constexpr uint64_t kPerCpuMb = 24;        // per-vCPU thread stacks + TCG state
 // Headroom against jetsam spikes. Guest RAM is touched lazily and the
 // pressure policy (balloon, cache drops) reacts before the limit, so 384 MiB
 // is enough; on a 12 GB M5 with a measured 5120 MiB limit this yields a
-// 3 GiB guest instead of 2 GiB (too small for Steam).
+// 3 GiB guest instead of 2 GiB. An app limit below 3 GiB (devices with 3 to
+// 6 GB) gets an eighth of it: a fixed 384 MiB would leave Linux nothing.
 constexpr uint64_t kSafetyMarginMb = 384;
+constexpr uint64_t kSafetyMarginMinMb = 128;
+
+// Address space kept for what is mapped besides guest RAM and the TCG cache:
+// QEMU and its libraries, heaps, Metal.
+constexpr uint64_t kAddressReserveMb = 256;
+
+// Guests below this are for devices with 3 to 4 GB (iPhone X): Steam's own
+// UI and little else. They run without Vulkan, whose blobs alone would use
+// the app limit of such a device.
+constexpr uint64_t kVulkanMinGuestMb = 2048;
 
 uint64_t tb_cache_for(uint64_t guest_mb) {
     // QEMU's default code buffer on 64-bit hosts is 1 GiB. Under JIT the
     // cache is touched as it fills, so it grows toward that size; bound it.
+    if (guest_mb < 2048) return 128;
     if (guest_mb <= 2048) return 256;
     if (guest_mb <= 4096) return 384;
     return 512;
@@ -33,9 +45,11 @@ uint64_t tb_cache_for(uint64_t guest_mb) {
 // code is translated again. The cap is 1024 MiB because split-wx maps the
 // buffer twice and iDeck runs without the extended-virtual-addressing
 // entitlement; the boot log records the address space to revisit this.
-constexpr uint64_t kTbCacheSteps[] = {512, 768, 1024};
+constexpr uint64_t kTbCacheSteps[] = {256, 512, 768, 1024};
 
 uint64_t gpu_budget_for(uint64_t guest_mb, bool vulkan) {
+    // Steam's software-drawn UI: the display and a few window buffers.
+    if (guest_mb < kVulkanMinGuestMb) return 128;
     if (!vulkan) return 384;
     // Venus allocations (textures, buffers, pipelines) live in host Metal
     // memory and count toward the app footprint. Games at 720p typically
@@ -46,7 +60,7 @@ uint64_t gpu_budget_for(uint64_t guest_mb, bool vulkan) {
 }  // namespace
 
 const std::vector<uint64_t>& guest_memory_tiers() {
-    static const std::vector<uint64_t> tiers = {2048, 3072, 4096, 5120, 6144};
+    static const std::vector<uint64_t> tiers = {1024, 1536, 2048, 3072, 4096, 5120, 6144};
     return tiers;
 }
 
@@ -67,6 +81,7 @@ Json MemoryPlan::to_json() const {
     j.set("tb_cache_mb", tb_cache_mb);
     j.set("gpu_budget_mb", gpu_budget_mb);
     j.set("hostmem_mb", hostmem_mb);
+    j.set("vulkan", vulkan);
     j.set("overhead_mb", overhead_mb);
     j.set("limit_mb", limit_mb);
     j.set("fits", fits);
@@ -88,7 +103,8 @@ MemoryPlan plan_memory(const MemoryInputs& in) {
     }
     p.limit_mb = limit;
     int cpus = in.cpus < 1 ? 1 : in.cpus;
-    p.overhead_mb = kAppUiMb + kQemuBaseMb + kPerCpuMb * static_cast<uint64_t>(cpus) + kSafetyMarginMb;
+    const uint64_t margin = std::clamp(limit / 8, kSafetyMarginMinMb, kSafetyMarginMb);
+    p.overhead_mb = kAppUiMb + kQemuBaseMb + kPerCpuMb * static_cast<uint64_t>(cpus) + margin;
 
     auto charged_guest = [&](uint64_t guest) { return in.ram_file ? guest / 4 : guest; };
     auto cost = [&](uint64_t guest) {
@@ -97,11 +113,17 @@ MemoryPlan plan_memory(const MemoryInputs& in) {
     // File-backed guest RAM still needs device RAM to run at full speed:
     // at most ~40% of it (8 GB devices: 3 GiB; 12 GB: 4-5 GiB).
     const uint64_t ram_cap = (in.ram_file && in.physical_mb) ? in.physical_mb * 2 / 5 + 64 : UINT64_MAX;
+    // Guest RAM is one mapping; the TCG cache is mapped twice (split-wx).
+    auto addressable = [&](uint64_t guest, uint64_t tb) {
+        if (in.va_free_mb == 0) return true;
+        return guest <= in.va_largest_mb && guest + 2 * tb + kAddressReserveMb <= in.va_free_mb;
+    };
 
     for (auto tier : guest_memory_tiers()) {
         // 6 GiB is only offered with clear headroom (see product spec).
         if (tier >= 6144 && in.physical_mb < 12288) continue;
         if (tier > ram_cap) continue;
+        if (!addressable(tier, tb_cache_for(tier))) continue;
         if (cost(tier) <= limit) p.allowed_tiers.push_back(tier);
     }
 
@@ -141,13 +163,15 @@ MemoryPlan plan_memory(const MemoryInputs& in) {
         // Spend left-over headroom on the TCG cache (see kTbCacheSteps).
         const uint64_t rest = charged_guest(chosen) + p.gpu_budget_mb + p.overhead_mb;
         for (uint64_t tb : kTbCacheSteps) {
-            if (tb > p.tb_cache_mb && rest + tb <= limit) p.tb_cache_mb = tb;
+            if (tb > p.tb_cache_mb && rest + tb <= limit && addressable(chosen, tb)) p.tb_cache_mb = tb;
         }
     }
     if (in.tb_cache_max_mb) p.tb_cache_mb = std::min(p.tb_cache_mb, in.tb_cache_max_mb);
     // The hostmem BAR is guest-physical address space for mapping Venus
     // blobs; it is not allocated up front. Kept moderate to limit host VA use.
-    p.hostmem_mb = in.vulkan ? (chosen >= 4096 ? 4096 : 2048) : 0;
+    p.vulkan = in.vulkan && chosen >= kVulkanMinGuestMb;
+    p.hostmem_mb = p.vulkan ? (chosen >= 4096 ? 4096 : 2048) : 0;
+    if (in.vulkan && !p.vulkan) p.notes.push_back("Vulkan is off: it needs a larger Linux than fits this device");
     return p;
 }
 

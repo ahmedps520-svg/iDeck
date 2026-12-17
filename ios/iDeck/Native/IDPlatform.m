@@ -321,6 +321,26 @@ static NSString *IDDescribeRange(NSString *kind, uint64_t start, uint64_t end) {
             (unsigned long long)end, amount];
 }
 
++ (NSArray<NSNumber *> *)freeAddressSpace {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS
+        || count < TASK_VM_INFO_REV2_COUNT || info.max_address <= info.min_address) return @[@0, @0];
+    __block uint64_t end = info.min_address, total = 0, largest = 0;
+    void (^gap)(uint64_t) = ^(uint64_t next) {
+        if (next <= end || next - end < (64ull << 20)) return;
+        total += next - end;
+        largest = MAX(largest, next - end);
+    };
+    IDEachRegion(^(uint64_t addr, uint64_t size, vm_prot_t protection) {
+        (void)protection;
+        gap(addr);
+        end = MAX(end, addr + size);
+    });
+    gap(info.max_address);
+    return @[@(total), @(largest)];
+}
+
 + (NSString *)addressRangesSummary {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;

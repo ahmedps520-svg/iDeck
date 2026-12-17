@@ -212,16 +212,19 @@ final class Installer: ObservableObject {
         // downloading the runtime and creating the disks.
         let plan = try Core.call("memory.plan", MemoryInputs.measured(Settings.load()), as: MemoryPlan.self)
         DiagLog.write("setup: \(Device.summary), app memory limit \(plan.limitMb) MiB -> Linux \(plan.guestMb) MiB, "
-                      + "fits \(plan.fits), tiers \(plan.allowedTiers.map(String.init).joined(separator: "/"))")
+                      + "fits \(plan.fits), vulkan \(plan.vulkan), "
+                      + "address space \(IDPlatform.addressSpaceSummary), tiers \(plan.allowedTiers.map(String.init).joined(separator: "/"))")
         guard plan.fits else {
             throw Core.CallError(message: "\(Device.os) lets iDeck use \(plan.limitMb) MiB of memory on this \(Device.name). "
                                  + "Linux needs more than that even at its smallest size (\(plan.guestMb) MiB plus iDeck itself), "
                                  + "so iDeck cannot run on this device.")
         }
         var detail = "\(model), \(ram) GB memory, \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
-            + " · app limit \(plan.limitMb) MiB, Linux \(plan.guestMb / 1024) GB"
+            + " · app limit \(plan.limitMb) MiB, Linux \(Format.guestMemory(plan.guestMb))"
         if plan.guestMb < 3072 {
-            detail += " (only 2 GB fits: Steam will be slow and may be closed by \(Device.os))"
+            detail += " (little for Steam: it will be slow, "
+                + (plan.vulkan ? "" : "Vulkan and the games that need it are off, ")
+                + "and \(Device.os) may close it)"
         }
         update("check-device", detail: detail)
     }
