@@ -1,8 +1,10 @@
 #!/bin/bash
 # Compressed swap in RAM for small guests (8 GB iPhones and iPads get a
-# 3 GiB Linux). Steam's web views keep a lot of idle memory that compresses
-# well; lz4 is the cheapest compressor to run under emulation. Guests with
-# more than 3.5 GiB do not need it.
+# 3 GiB Linux, an iPhone X 1 GiB). Steam's web views keep a lot of idle memory
+# that compresses well; lz4 is the cheapest compressor to run under emulation.
+# Guests with more than 3.5 GiB do not need it. Size: half of RAM, all of it
+# below 1.75 GiB, where what Steam swapped took a third of its size (boot
+# test 50040643016: 165 MB in 51 MB), so even a full swap leaves two thirds.
 set -euo pipefail
 mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 if [ "${1:-start}" = stop ]; then
@@ -15,12 +17,14 @@ if [ "$mem_kb" -gt $((3584 * 1024)) ]; then
 fi
 modprobe zram num_devices=1 || true
 [ -e /sys/block/zram0 ] || { echo "zram-swap: no zram device" >&2; exit 0; }
+size_kb=$((mem_kb / 2))
+[ "$mem_kb" -gt $((1792 * 1024)) ] || size_kb=$mem_kb
 if ! grep -q '^/dev/zram0 ' /proc/swaps; then
     echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-    echo $((mem_kb / 2))K > /sys/block/zram0/disksize
+    echo ${size_kb}K > /sys/block/zram0/disksize
     mkswap /dev/zram0 >/dev/null
     swapon -p 100 /dev/zram0
 fi
 # Swap to zram before dropping file cache; one page at a time (no readahead).
 sysctl -q vm.swappiness=100 vm.page-cluster=0
-echo "zram-swap: $((mem_kb / 2048)) MiB lz4 swap on /dev/zram0"
+echo "zram-swap: $((size_kb / 1024)) MiB lz4 swap on /dev/zram0"

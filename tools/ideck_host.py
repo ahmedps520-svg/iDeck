@@ -214,31 +214,48 @@ def jit_delta(before: dict, after: dict) -> dict:
     return out
 
 
-def steam_window_settled(previous_png_bytes: int, png_bytes: int) -> bool:
-    """Two consecutive screenshots show the same drawn window.
+def sign_in_button_pixels(ppm: bytes) -> int:
+    """About how many pixels of a screendump (PPM, P6) have the colour of the
+    blue button on Steam's sign-in page: 12,000 with the page up, whatever
+    the screen's size; a few hundred for the spinner on the splash before it.
 
-    A drawn 1280x720 sign-in window compresses to 34-38 KB; a blank screen to
-    about 4 KB and the empty dialog to about 7 KB. The splash with its fading
-    cover art is drawn too, but changes size from frame to frame.
-    """
-    if previous_png_bytes <= 25000 or png_bytes <= 25000:
-        return False
-    return abs(png_bytes - previous_png_bytes) <= 0.03 * previous_png_bytes
+    Until run 50040643016 a window counted as up once its screenshots had
+    stayed the same size for 5 s. The client of December 2026 shows a splash
+    (blurred covers and a small spinner) that passes that test for as long as
+    Steam loads."""
+    head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", ppm)
+    if not head:
+        return 0
+    width, height = int(head[1]), int(head[2])
+    start, row, step, found = head.end(), width * 3, 4, 0
+    for y in range(0, height, step):
+        line = ppm[start + y * row:start + (y + 1) * row]
+        for r, g, b in zip(line[0::3 * step], line[1::3 * step], line[2::3 * step]):
+            found += b >= 240 and r <= 70 and 100 <= g <= 200
+    return found * step * step
 
 
-def settled_since(frames: list, hold_s: float = 5.0):
-    """frames: (time, png_bytes) of screenshots, oldest first. The time since
-    which the drawn window has looked the same (steam_window_settled) for at
-    least hold_s, or None."""
-    if not frames:
-        return None
-    last_t, last_size = frames[-1]
-    since = last_t
-    for t, size in reversed(frames[:-1]):
-        if not steam_window_settled(size, last_size):
-            break
-        since = t
-    return since if last_t - since >= hold_s else None
+def qemu_memory(smaps: str, ram_mb: int, tb_mb: int) -> dict:
+    """Resident MiB of a QEMU process by use, from /proc/<pid>/smaps: guest
+    RAM, the TCG cache, and the rest split into files (QEMU and its
+    libraries) and QEMU's own data. The last is what a device pays on top of
+    Linux and the cache (core/src/memory_planner.cpp, kQemuBaseMb)."""
+    out = {"guest_ram": 0, "tcg_cache": 0, "files": 0, "data": 0}
+    use = None
+    for line in smaps.splitlines():
+        head = re.match(r"([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ (\d+) *(.*)", line)
+        if head:
+            size = (int(head[2], 16) - int(head[1], 16)) >> 20
+            if size >= ram_mb and "x" not in head[3]:
+                use = "guest_ram"
+            elif "x" in head[3] and head[4] == "0":
+                # One entry per region between guard pages.
+                use = "tcg_cache"
+            else:
+                use = "files" if head[4] != "0" else "data"
+        elif use and line.startswith("Rss:"):
+            out[use] += int(line.split()[1])
+    return {k: round(v / 1024, 1) for k, v in out.items()} | {"tcg_cache_size": tb_mb, "guest_ram_size": ram_mb}
 
 
 def disk_delta(before: dict, after: dict) -> dict:
@@ -713,6 +730,7 @@ class Boot(NamedTuple):
     memory: int = 0        # MiB of guest RAM, vCPUs, MiB of TCG cache;
     cpus: int = 0          # 0 = as in the main test
     tb_mb: int = 0
+    screen: tuple = ()     # (width, height)
     restarts: tuple = ()   # (label, steam.configure options) in this boot
 
 
@@ -733,24 +751,26 @@ def boot_argv(argv: list, row: Boot) -> list:
         change("-smp", lambda v: re.sub(r"\b(cpus|cores)=\d+", rf"\g<1>={row.cpus}", v))
     if row.tb_mb:
         change("-accel", lambda v: re.sub(r"\btb-size=\d+", f"tb-size={row.tb_mb}", v))
+    if row.screen:
+        out = [re.sub(r"xres=\d+,yres=\d+", "xres={},yres={}".format(*row.screen), v) for v in out]
     return out
 
 
 # How small can Linux get before Steam stops working? An iPhone X has 3 GB
 # of RAM and 2 fast cores; by the app's rule (40% of the device's RAM) that
 # is 1 GiB for Linux, and 2 vCPUs.
+# Run 50040643016: Steam's sign-in page came up and took text in every size
+# from 4 GiB down to 1 GiB, with nothing killed; its times ended at the splash
+# (sign_in_button_pixels) and do not count. Most of Steam's memory there was
+# window buffers of 2560 x 2560 pixels, 2 to 12 of 25 MiB each, on a 1280 x 720
+# screen. Now: do they shrink with the screen, and does less than 1 GiB do?
+WARM = (("warm", {}),)
 BOOT_AB = [
-    Boot("4096"),
-    Boot("2048", memory=2048, cpus=2, tb_mb=256),
-    Boot("1536", memory=1536, cpus=2, tb_mb=256),
-    Boot("1024", memory=1024, cpus=2, tb_mb=256, restarts=(
-        ("warm", {}),
-        ("lowend", {"webhelper_args": "--enable-low-end-device-mode"}),
-        ("inproc-gpu", {"webhelper_args": "--in-process-gpu"}),
-        ("one-renderer", {"webhelper_args": "--renderer-process-limit=1 --disable-site-isolation-trials"}),
-    )),
-    Boot("1024-tb128", memory=1024, cpus=2, tb_mb=128),
-    Boot("1024-4cpu", memory=1024, cpus=4, tb_mb=256),
+    Boot("4096", restarts=WARM),
+    Boot("1024", memory=1024, cpus=2, tb_mb=128, restarts=WARM),
+    Boot("1024-540p", memory=1024, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
+    Boot("768-540p", memory=768, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
+    Boot("512-540p", memory=512, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
 ]
 
 
@@ -1090,6 +1110,14 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 return 0
 
+        def sign_in_page_up() -> bool:
+            p = run / "screen.ppm"
+            try:
+                qmp.run("screendump", {"filename": str(p)})
+                return sign_in_button_pixels(p.read_bytes()) >= 6000
+            except Exception:  # noqa: BLE001
+                return False
+
         def jit_counters() -> dict:
             try:
                 return parse_jit_info((qmp.run("x-query-jit") or {}).get("human-readable-text", ""))
@@ -1180,34 +1208,31 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001
                 return {"error": str(e)}
 
-        def wait_for_window(label: str, t_start: float, limit_s: float):
-            """Screenshots about once a second until Steam's sign-in window is up.
-            Returns the times of the first drawn frame and of the settled
-            window (None if not seen).
+        def host_memory() -> dict:
+            """QEMU's resident memory on the host (qemu_memory)."""
+            try:
+                args = qemu.args
+                ram = int(args[args.index("-m") + 1].rstrip("M"))
+                tb = int(re.search(r"tb-size=(\d+)", args[args.index("-accel") + 1])[1])
+                return qemu_memory(Path(f"/proc/{qemu.pid}/smaps").read_text(), ram, tb)
+            except Exception as e:  # noqa: BLE001
+                return {"error": repr(e)}
 
-            Steam first shows a splash ("Waiting for network..." over fading
-            cover art), then an empty dialog, then the sign-in page. A fast
-            run catches the splash as a large frame (runs 45263787477 and
-            45264491797), so the window counts as up from the first of the
-            frames that stayed drawn and about the same for 5 s: the page is
-            static, the splash is not."""
-            first_at = window_at = None
-            frames: list = []
+        def wait_for_window(label: str, t_start: float, limit_s: float):
+            """Screenshots about once a second until Steam's sign-in page is up.
+            Returns the times of the first drawn frame (Steam's splash) and of
+            the page (None if not seen)."""
+            first_at = None
             while time.time() - t_start < limit_s:
                 size = screenshot(f"screen-ab-{label}")
-                now = time.time()
                 if size > 25000 and first_at is None:
-                    first_at = now
+                    first_at = time.time()
                     shutil.copyfile(a.report / f"screen-ab-{label}.png",
                                     a.report / f"screen-ab-{label}-first.png")
-                frames.append((now, size))
-                window_at = settled_since(frames)
-                if window_at is not None:
-                    break
-                # Up to run 47658279491 this waited 2 s: starts came out in
-                # steps of 3 s (32.3 or 35.3 s for the same thing).
+                if sign_in_page_up():
+                    return first_at, time.time()
                 agent.wait_event("__none__", 0.5)
-            return first_at, window_at
+            return first_at, None
 
         # A/B of Steam launch options: stop Steam, start it with each set and
         # time it until the sign-in window is drawn again (a blank screen is
@@ -1280,6 +1305,7 @@ def main() -> int:
                 # What this Steam holds there while it runs.
                 res["shm_running"] = shm()
                 res["mem"] = memory_detail()
+                res["host_mem"] = host_memory()
             except Exception as e:  # noqa: BLE001
                 res["error"] = str(e)
             try:
@@ -1633,6 +1659,8 @@ def main() -> int:
                     res["mem"] = memory_detail()
                     res["typing"] = typing_cost(f"boot-{label}")
                     res["mem_after_typing"] = memory_detail()
+                    res["shm_running"] = shm()
+                    res["host_mem"] = host_memory()
                 for name, options in row.restarts:
                     options = {"webhelper_args": "", "steam_args": "", **options}
                     r = restart_timing(f"{label}-{name}", options, limit_s=600)

@@ -255,7 +255,7 @@ class BootAb(unittest.TestCase):
         labels = [row.label for row in h.BOOT_AB]
         self.assertEqual(len(labels), len(set(labels)))
         # The main test's settings first: what the others are compared with.
-        self.assertEqual(h.BOOT_AB[0], h.Boot(h.BOOT_AB[0].label))
+        self.assertEqual(h.BOOT_AB[0]._replace(restarts=()), h.Boot(h.BOOT_AB[0].label))
         allowed = set("abcdefghijklmnopqrstuvwxyz0123456789=._")
         default = core_kernel_cmdline().split()
         for row in h.BOOT_AB:
@@ -271,13 +271,14 @@ class BootAb(unittest.TestCase):
 
     def test_boot_argv(self):
         argv = ["qemu", "-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max,sve=off",
-                "-smp", "cpus=4,sockets=1,cores=4,threads=1", "-m", "4096M", "-append", "quiet kpti=0"]
+                "-smp", "cpus=4,sockets=1,cores=4,threads=1", "-m", "4096M",
+                "-device", "virtio-gpu-pci,id=gpu0,xres=1280,yres=720", "-append", "quiet kpti=0"]
         self.assertEqual(h.boot_argv(argv, h.Boot("same")), argv)
         out = h.boot_argv(argv, h.Boot("small", words=("quiet", "audit=0"), cpu_extra="x-a=on",
-                                       memory=1024, cpus=2, tb_mb=128))
+                                       memory=1024, cpus=2, tb_mb=128, screen=(960, 540)))
         self.assertEqual(out, ["qemu", "-accel", "tcg,thread=multi,tb-size=128", "-cpu", "max,sve=off,x-a=on",
                                "-smp", "cpus=2,sockets=1,cores=2,threads=1", "-m", "1024M",
-                               "-append", "quiet kpti=0 audit=0"])
+                               "-device", "virtio-gpu-pci,id=gpu0,xres=960,yres=540", "-append", "quiet kpti=0 audit=0"])
         self.assertEqual(argv[-1], "quiet kpti=0")
 
     def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
@@ -396,32 +397,51 @@ class BootAb(unittest.TestCase):
                                                {"step": "steam-shm", "ok": True}]), [])
 
 
-class SteamWindowSettled(unittest.TestCase):
-    def test_static_page_settles(self):
-        # Sign-in page through Zink: 34,504 then 34,479 bytes (run 45263787477).
-        self.assertTrue(h.steam_window_settled(34504, 34479))
-        self.assertTrue(h.steam_window_settled(38088, 38106))
+class SteamWindow(unittest.TestCase):
+    @staticmethod
+    def screen(width: int, height: int, box: tuple, colour: tuple) -> bytes:
+        x0, y0, x1, y1 = box
+        rows = []
+        for y in range(height):
+            row = bytearray(b"\x1a\x1b\x1e" * width)
+            if y0 <= y < y1:
+                row[x0 * 3:x1 * 3] = bytes(colour) * (x1 - x0)
+            rows.append(bytes(row))
+        return b"P6\n%d %d\n255\n" % (width, height) + b"".join(rows)
 
-    def test_splash_and_blank_do_not(self):
-        # Splash over cover art, then the empty dialog, then the page.
-        self.assertFalse(h.steam_window_settled(159021, 55062))
-        self.assertFalse(h.steam_window_settled(55062, 6788))
-        self.assertFalse(h.steam_window_settled(6788, 34504))
-        self.assertFalse(h.steam_window_settled(4319, 4319))
-        self.assertFalse(h.steam_window_settled(0, 34504))
+    def test_sign_in_button(self):
+        # 270 x 47 on the page, both ends of its gradient, two screen sizes.
+        for colour in ((6, 191, 255), (45, 115, 255)):
+            for size in ((1280, 720), (960, 540)):
+                n = h.sign_in_button_pixels(self.screen(*size, (385, 425, 655, 472), colour))
+                self.assertAlmostEqual(n, 270 * 47, delta=900)
 
-    def test_window_is_up_from_the_first_of_the_frames_that_stayed(self):
-        # Blank, splash, splash, empty dialog, then the page from t=39.
-        frames = [(27.0, 4319), (30.0, 159021), (33.0, 121000), (36.0, 6788), (39.0, 38088)]
-        self.assertIsNone(h.settled_since(frames))                      # one frame of the page
-        self.assertIsNone(h.settled_since(frames + [(42.0, 38106)]))    # the same for 3 s only
-        self.assertEqual(h.settled_since(frames + [(42.0, 38106), (45.0, 38070)]), 39.0)
-        # Two splash frames of nearly the same size 3 s apart are not the window ...
-        self.assertIsNone(h.settled_since([(30.0, 150000), (33.0, 151000)]))
-        # ... and a window that changed in between counts from the change.
-        self.assertIsNone(h.settled_since([(30.0, 38000), (36.0, 38050), (39.0, 60000), (42.0, 60100)]))
-        self.assertIsNone(h.settled_since([(30.0, 4319), (36.0, 4319), (42.0, 4319)]))
-        self.assertIsNone(h.settled_since([]))
+    def test_other_screens(self):
+        self.assertEqual(h.sign_in_button_pixels(self.screen(1280, 720, (0, 0, 0, 0), (0, 0, 0))), 0)
+        # As many pixels as the ring on the splash, and a white QR code.
+        self.assertLess(h.sign_in_button_pixels(self.screen(1280, 720, (600, 260, 640, 280), (26, 159, 255))), 1500)
+        self.assertEqual(h.sign_in_button_pixels(self.screen(1280, 720, (749, 264, 949, 464), (255, 255, 255))), 0)
+        self.assertEqual(h.sign_in_button_pixels(b""), 0)
+
+
+class QemuMemory(unittest.TestCase):
+    def test_smaps(self):
+        smaps = """\
+aaaa00000000-aaaa01000000 r-xp 00000000 08:01 4242 /usr/bin/qemu-system-aarch64
+Rss:                8192 kB
+Pss:                8192 kB
+aaab00000000-aaab04000000 rw-p 00000000 00:00 0 [heap]
+Rss:               40960 kB
+ffff00000000-ffff40000000 rw-p 00000000 00:00 0
+Rss:              921600 kB
+ffff50000000-ffff57ff0000 rwxp 00000000 00:00 0
+Rss:              102400 kB
+ffff57ff0000-ffff58000000 ---p 00000000 00:00 0
+Rss:                   0 kB
+"""
+        self.assertEqual(h.qemu_memory(smaps, 1024, 128),
+                         {"guest_ram": 900.0, "tcg_cache": 100.0, "files": 8.0, "data": 40.0,
+                          "tcg_cache_size": 128, "guest_ram_size": 1024})
 
 
 if __name__ == "__main__":
