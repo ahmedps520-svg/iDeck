@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,17 @@ struct MemInfo {
 // Parses /proc/meminfo-formatted text.
 MemInfo parse_meminfo(const std::string& text);
 MemInfo read_meminfo();
+
+// The numbers of a /proc file made of "name value" or "name: value kB" lines
+// (meminfo, vmstat, smaps_rollup); other lines are skipped.
+std::map<std::string, uint64_t> parse_counters(const std::string& text);
+// Who holds the guest's memory (CI sizes small guests with it): meminfo,
+// swap traffic since boot, what zram holds, and the proportional share of
+// every command ("pss": a page shared by n processes counts 1/n in each),
+// split into private data, files and shared memory, with what is swapped
+// out. Steam's web helper is listed by process type. Walks every page table:
+// not for polling.
+ideck::Json memory_detail();
 
 struct FsUsage {
     uint64_t size = 0;

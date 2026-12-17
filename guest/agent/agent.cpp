@@ -251,6 +251,10 @@ Reply execute_slow(const Job& job) {
         }
         return rep;
     }
+    if (job.op == "mem.detail") {
+        rep.result = agent::memory_detail();
+        return rep;
+    }
     if (job.op == "steam.package") {
         // Read-only view of the client updater's state in Steam/package/:
         // every entry with its size, plus the text of small files that are

@@ -16,6 +16,20 @@ TEST("agent: meminfo parsing") {
     CHECK_EQ(m.cached_kb, 1500000u);
 }
 
+TEST("agent: counters of proc files") {
+    // smaps_rollup: its first line is an address range, not a counter.
+    auto m = parse_counters(
+        "aaaad0000000-ffffe0000000 ---p 00000000 00:00 0                          [rollup]\n"
+        "Rss:              466000 kB\nPss:              301234 kB\nPss_Anon:         250000 kB\n"
+        "SwapPss:            1200 kB\n");
+    CHECK_EQ(m.size(), 4u);
+    CHECK_EQ(m["Pss"], 301234u);
+    CHECK_EQ(m["SwapPss"], 1200u);
+    auto v = parse_counters("pswpin 12\npswpout 3456\nActive(anon):   77 kB\n\n");
+    CHECK_EQ(v["pswpout"], 3456u);
+    CHECK_EQ(v["Active(anon)"], 77u);
+}
+
 TEST("agent: os-release and cpu features") {
     ideck::Json os = parse_os_release(
         "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\n"

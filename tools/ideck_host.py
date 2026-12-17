@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 
 class Core:
@@ -695,22 +696,61 @@ def dump_guest_file(images: list, guest_path: str, out: Path) -> str:
 # starts SELinux in AppArmor's place), audit=0, init_on_alloc=0,
 # hardened_usercopy=off.
 #
-# --steam-boot-ab: label, extra kernel parameters and extra -cpu properties,
-# one boot of the same disks each. This is the comparison on one machine
-# that separate CI runs cannot give (their machines differ by a factor of
-# two). Each set runs twice: the difference between the two runs of one set
-# is the noise of this measurement.
-# Now: iDeck's QEMU with a jump cache per process (engine/qemu/0004, which
-# also keeps the caches when a translation is invalidated, 0003) against
-# the same QEMU without. Measured in runs 47674005137 and 47674008655: the
-# miss rate of the jump cache while typing fell from 16.8% to 14.1%, the
-# time to Steam's window and the CPU for the typing test did not move
-# beyond the two runs of one set. So the app does not switch it on.
+# --steam-boot-ab: the same disks booted once per row. This is the
+# comparison on one machine that separate CI runs cannot give (their
+# machines differ by a factor of two).
+#
+# Measured before: iDeck's QEMU with a jump cache per process
+# (engine/qemu/0004, which also keeps the caches when a translation is
+# invalidated, 0003) against the same QEMU without. Runs 47674005137 and
+# 47674008655: the miss rate of the jump cache while typing fell from 16.8%
+# to 14.1%, the time to Steam's window and the CPU for the typing test did
+# not move beyond the two runs of one set. So the app does not switch it on.
+class Boot(NamedTuple):
+    label: str
+    words: tuple = ()      # extra kernel parameters
+    cpu_extra: str = ""    # extra -cpu properties
+    memory: int = 0        # MiB of guest RAM, vCPUs, MiB of TCG cache;
+    cpus: int = 0          # 0 = as in the main test
+    tb_mb: int = 0
+    restarts: tuple = ()   # (label, steam.configure options) in this boot
+
+
+def boot_argv(argv: list, row: Boot) -> list:
+    """QEMU's arguments for one row: `argv` is the main test's."""
+    out = list(argv)
+
+    def change(option: str, value) -> None:
+        i = out.index(option) + 1
+        out[i] = value(out[i])
+    change("-append", lambda v: " ".join(v.split() + [w for w in row.words if w not in v.split()]))
+    if row.cpu_extra:
+        # A later property of the same name wins in QEMU.
+        change("-cpu", lambda v: v + "," + row.cpu_extra)
+    if row.memory:
+        change("-m", lambda v: f"{row.memory}M")
+    if row.cpus:
+        change("-smp", lambda v: re.sub(r"\b(cpus|cores)=\d+", rf"\g<1>={row.cpus}", v))
+    if row.tb_mb:
+        change("-accel", lambda v: re.sub(r"\btb-size=\d+", f"tb-size={row.tb_mb}", v))
+    return out
+
+
+# How small can Linux get before Steam stops working? An iPhone X has 3 GB
+# of RAM and 2 fast cores; by the app's rule (40% of the device's RAM) that
+# is 1 GiB for Linux, and 2 vCPUs.
 BOOT_AB = [
-    ("base", [], ""),
-    ("jmp-asid", [], "x-jmp-cache-asid=on"),
-    ("base-again", [], ""),
-    ("jmp-asid-again", [], "x-jmp-cache-asid=on"),
+    Boot("4096"),
+    Boot("2048", memory=2048, cpus=2, tb_mb=256),
+    Boot("1536", memory=1536, cpus=2, tb_mb=256),
+    Boot("1024", memory=1024, cpus=2, tb_mb=256, restarts=(
+        ("warm", {}),
+        ("lowend", {"webhelper_args": "--enable-low-end-device-mode"}),
+        ("inproc-gpu", {"webhelper_args": "--in-process-gpu"}),
+        ("one-renderer", {"webhelper_args": "--renderer-process-limit=1 --disable-site-isolation-trials"}),
+    )),
+    Boot("1024-tb128", memory=1024, cpus=2, tb_mb=128),
+    Boot("1024-4cpu", memory=1024, cpus=4, tb_mb=256),
 ]
 
 
@@ -829,8 +869,8 @@ def main() -> int:
     ap.add_argument("--steam-zink-check", action="store_true",
                     help="restart Steam with its UI on the GPU through Zink and check that the window draws")
     ap.add_argument("--steam-boot-ab", action="store_true",
-                    help="after the test, boot the same disks once per entry of BOOT_AB (extra kernel "
-                         "parameters or -cpu properties) and time Steam's window and the typing test")
+                    help="after the test, boot the same disks once per row of BOOT_AB (RAM, vCPUs, TCG cache, "
+                         "kernel parameters, -cpu properties) and time Steam's window and the typing test")
     ap.add_argument("--bench-group", default="", choices=["", "kernel"],
                     help="with --bench-only: run only this group of benchmarks (ideck-bench --only)")
     ap.add_argument("--no-fpcheck", action="store_true",
@@ -1133,6 +1173,13 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 return {}
 
+        def memory_detail() -> dict:
+            """Who holds the guest's memory (agent request "mem.detail")."""
+            try:
+                return agent.request("mem.detail", timeout=60)
+            except Exception as e:  # noqa: BLE001
+                return {"error": str(e)}
+
         def wait_for_window(label: str, t_start: float, limit_s: float):
             """Screenshots about once a second until Steam's sign-in window is up.
             Returns the times of the first drawn frame and of the settled
@@ -1232,6 +1279,7 @@ def main() -> int:
                         res["cpu_60s"] = cpu_average(60)
                 # What this Steam holds there while it runs.
                 res["shm_running"] = shm()
+                res["mem"] = memory_detail()
             except Exception as e:  # noqa: BLE001
                 res["error"] = str(e)
             try:
@@ -1544,16 +1592,11 @@ def main() -> int:
         # same disks booted once per entry of BOOT_AB. Each boot is what the
         # iPad does when iDeck opens: Linux boots, Steam starts with nothing
         # in memory.
-        def boot_variant(label: str, words: list, cpu_extra: str) -> dict:
+        def boot_variant(row: Boot) -> dict:
             nonlocal qemu, qmp, agent
-            res: dict = {"cmdline_add": " ".join(words), "cpu_extra": cpu_extra}
-            argv2 = list(argv)
-            i = argv2.index("-append") + 1
-            argv2[i] = " ".join(argv2[i].split() + [w for w in words if w not in argv2[i].split()])
-            if cpu_extra:
-                # A later property of the same name wins in QEMU.
-                i = argv2.index("-cpu") + 1
-                argv2[i] = argv2[i] + "," + cpu_extra
+            label = row.label
+            res: dict = {"row": {k: v for k, v in row._asdict().items() if v and k not in ("label", "restarts")}}
+            argv2 = boot_argv(argv, row)
             for k, v in enumerate(argv2):
                 if v.startswith("file,id=con0,path="):
                     argv2[k] = "file,id=con0,path=" + str(a.report / f"console-boot-{label}.log")
@@ -1587,7 +1630,18 @@ def main() -> int:
                     agent.wait_event("__none__", 20)
                     res["top_at_s"] = round(time.time() - t_start, 1)
                     res["top"] = top(f"boot-{label}")
+                    res["mem"] = memory_detail()
                     res["typing"] = typing_cost(f"boot-{label}")
+                    res["mem_after_typing"] = memory_detail()
+                for name, options in row.restarts:
+                    options = {"webhelper_args": "", "steam_args": "", **options}
+                    r = restart_timing(f"{label}-{name}", options, limit_s=600)
+                    if r.get("window_s") is not None:
+                        r["typing"] = typing_cost(f"{label}-{name}")
+                    res.setdefault("restarts", {})[name] = r
+                if row.restarts:
+                    # The next boot starts with the usual settings.
+                    agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui})
                 # QEMU's counters for the whole boot, Steam's start and the
                 # typing.
                 res["jit"] = jit_counters()
@@ -1605,10 +1659,10 @@ def main() -> int:
 
         if a.steam_boot_ab and window_seen_at is not None:
             report["boot_ab"] = {}
-            for label, words, cpu_extra in BOOT_AB:
-                report["boot_ab"][label] = boot_variant(label, words, cpu_extra)
-            log("steam-boot-ab", {k: {f: v.get(f) for f in ("cpu_extra", "boot_s", "window_s", "steam_to_window_s",
-                                                             "error")}
+            for row in BOOT_AB:
+                report["boot_ab"][row.label] = boot_variant(row)
+            log("steam-boot-ab", {k: {f: v.get(f) for f in ("row", "boot_s", "window_s",
+                                                             "steam_to_window_s", "error")}
                                   | {"typing_cpu_s": (v.get("typing") or {}).get("cpu_s_total"),
                                      "typing_kernel_cpu_s": (v.get("typing") or {}).get("kernel_cpu_s_total"),
                                      "text_drawn": (v.get("typing") or {}).get("text_drawn")}

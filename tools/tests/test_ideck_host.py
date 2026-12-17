@@ -251,26 +251,34 @@ class SteamTrace(unittest.TestCase):
 
 
 class BootAb(unittest.TestCase):
-    def test_boot_sets(self):
-        labels = [label for label, _, _ in h.BOOT_AB]
+    def test_boot_rows(self):
+        labels = [row.label for row in h.BOOT_AB]
         self.assertEqual(len(labels), len(set(labels)))
-        # The defaults first, and every set twice: what is compared, and
-        # the noise of the comparison.
-        self.assertEqual(h.BOOT_AB[0], ("base", [], ""))
-        sets = [(tuple(words), cpu) for _, words, cpu in h.BOOT_AB]
-        for one in set(sets):
-            self.assertEqual(sets.count(one), 2, one)
-        self.assertGreater(len(set(sets)), 1)
+        # The main test's settings first: what the others are compared with.
+        self.assertEqual(h.BOOT_AB[0], h.Boot(h.BOOT_AB[0].label))
         allowed = set("abcdefghijklmnopqrstuvwxyz0123456789=._")
         default = core_kernel_cmdline().split()
-        for label, words, cpu in h.BOOT_AB:
-            for word in words:
+        for row in h.BOOT_AB:
+            for word in row.words:
                 self.assertLessEqual(set(word), allowed, word)
                 # Not on the default command line already.
                 self.assertNotIn(word.split("=")[0], [w.split("=")[0] for w in default], word)
             # -cpu properties of iDeck's QEMU, "name=value" joined by commas.
-            for prop in (cpu.split(",") if cpu else []):
-                self.assertRegex(prop, r"^x-[a-z-]+=(on|off|[0-9]+)$", label)
+            for prop in (row.cpu_extra.split(",") if row.cpu_extra else []):
+                self.assertRegex(prop, r"^x-[a-z-]+=(on|off|[0-9]+)$", row.label)
+            names = [name for name, _ in row.restarts]
+            self.assertEqual(len(names), len(set(names)), row.label)
+
+    def test_boot_argv(self):
+        argv = ["qemu", "-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max,sve=off",
+                "-smp", "cpus=4,sockets=1,cores=4,threads=1", "-m", "4096M", "-append", "quiet kpti=0"]
+        self.assertEqual(h.boot_argv(argv, h.Boot("same")), argv)
+        out = h.boot_argv(argv, h.Boot("small", words=("quiet", "audit=0"), cpu_extra="x-a=on",
+                                       memory=1024, cpus=2, tb_mb=128))
+        self.assertEqual(out, ["qemu", "-accel", "tcg,thread=multi,tb-size=128", "-cpu", "max,sve=off,x-a=on",
+                               "-smp", "cpus=2,sockets=1,cores=2,threads=1", "-m", "1024M",
+                               "-append", "quiet kpti=0 audit=0"])
+        self.assertEqual(argv[-1], "quiet kpti=0")
 
     def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
         # core's default line is what CI boots; the manifest's is what the

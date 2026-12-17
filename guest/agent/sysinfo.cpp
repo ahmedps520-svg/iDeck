@@ -121,6 +121,92 @@ MemInfo parse_meminfo(const std::string& text) {
     return m;
 }
 
+std::map<std::string, uint64_t> parse_counters(const std::string& text) {
+    std::map<std::string, uint64_t> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string key;
+        uint64_t value = 0;
+        if (!(ls >> key >> value)) continue;
+        if (key.back() == ':') key.pop_back();
+        out[key] = value;
+    }
+    return out;
+}
+
+Json memory_detail() {
+    Json r = Json::object();
+    auto pick = [](const std::map<std::string, uint64_t>& from, std::initializer_list<const char*> keys) {
+        Json j = Json::object();
+        for (const char* k : keys) {
+            auto it = from.find(k);
+            if (it != from.end()) j.set(k, it->second);
+        }
+        return j;
+    };
+    r.set("meminfo_kb", pick(parse_counters(read_text("/proc/meminfo")),
+                             {"MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "SwapCached", "Active(anon)",
+                              "Inactive(anon)", "Active(file)", "Inactive(file)", "AnonPages", "Mapped", "Shmem",
+                              "SReclaimable", "SUnreclaim", "KernelStack", "PageTables", "SwapTotal", "SwapFree"}));
+    r.set("vmstat", pick(parse_counters(read_text("/proc/vmstat")),
+                         {"pswpin", "pswpout", "pgmajfault", "workingset_refault_anon", "workingset_refault_file",
+                          "pgscan_direct", "pgsteal_direct", "pgscan_kswapd", "pgsteal_kswapd", "oom_kill"}));
+    // orig_data_size compr_data_size mem_used_total mem_limit mem_used_max ...
+    std::istringstream zram(read_text("/sys/block/zram0/mm_stat"));
+    uint64_t orig = 0, compressed = 0, used = 0;
+    if (zram >> orig >> compressed >> used) {
+        Json z = Json::object();
+        z.set("data", orig);
+        z.set("compressed", compressed);
+        z.set("used", used);
+        r.set("zram", std::move(z));
+    }
+#if defined(__linux__)
+    std::map<std::string, std::map<std::string, uint64_t>> groups;
+    if (DIR* d = opendir("/proc")) {
+        while (dirent* e = readdir(d)) {
+            char* end = nullptr;
+            if (std::strtol(e->d_name, &end, 10) <= 0 || !end || *end) continue;
+            const std::string dir = "/proc/" + std::string(e->d_name);
+            // Empty for kernel threads.
+            auto m = parse_counters(read_text(dir + "/smaps_rollup"));
+            if (m.empty()) continue;
+            std::string name = trimmed(read_text(dir + "/comm", 64));
+            if (name == "steamwebhelper") {
+                // Arguments end in NUL; Chromium may rewrite them with spaces.
+                const std::string cmd = read_text(dir + "/cmdline", 8192);
+                size_t at = cmd.find("--type=");
+                std::string type = at == std::string::npos ? "browser" : cmd.substr(at + 7);
+                name += ":" + type.substr(0, type.find_first_of(std::string(" \0", 2)));
+            }
+            auto& g = groups[name];
+            g["processes"] += 1;
+            g["pss_kb"] += m["Pss"];
+            g["anon_kb"] += m["Pss_Anon"];
+            g["file_kb"] += m["Pss_File"];
+            g["shmem_kb"] += m["Pss_Shmem"];
+            g["swap_kb"] += m["SwapPss"];
+        }
+        closedir(d);
+    }
+    using Group = std::pair<std::string, std::map<std::string, uint64_t>>;
+    std::vector<Group> rows(groups.begin(), groups.end());
+    auto held = [](const Group& g) { return g.second.at("pss_kb") + g.second.at("swap_kb"); };
+    std::sort(rows.begin(), rows.end(), [&](const Group& a, const Group& b) { return held(a) > held(b); });
+    Json list = Json::array();
+    for (const auto& [name, g] : rows) {
+        Json j = Json::object();
+        j.set("name", name);
+        for (const auto& [k, v] : g) j.set(k, v);
+        list.push(std::move(j));
+    }
+    r.set("by_command", std::move(list));
+#endif
+    return r;
+}
+
 MemInfo read_meminfo() { return parse_meminfo(read_text("/proc/meminfo")); }
 
 FsUsage fs_usage(const char* path) {
