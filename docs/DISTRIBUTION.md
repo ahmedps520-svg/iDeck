@@ -68,12 +68,15 @@ either way.
 
 ## Supported devices
 
-iDeck needs 8 GB of RAM, JIT through StikDebug, and iOS/iPadOS 17 or later.
-Sizing comes from the measured RAM, memory limit and core count, not from a
-model list:
+iDeck needs iOS/iPadOS 16 or later and JIT: through StikDebug from 17.4 on,
+from a computer running AltServer before that. Games need 8 GB of RAM. Sizing
+comes from the measured RAM, memory limit and core count, not from a model
+list:
 
 | Class | Devices | Guest RAM (file-backed) | vCPUs Balanced / Performance |
 |---|---|---|---|
+| 3 GB | iPhone X, iPhone 8 Plus (at most iOS 16) | 1 GiB, no Vulkan, with lz4 zram swap; **not run on any device** | 4 / 5 |
+| 4 GB | iPhone 11, 12 | 1.5 GiB, no Vulkan, with lz4 zram swap; **not run on any device** | 4 / 5 |
 | 8 GB | iPhone 16 Pro, 16 Pro Max; iPad Air M3 | 3 GiB, with lz4 zram swap in Linux | 4 / 5 on iPhone, 4 / 6 on M3 |
 | 12 GB+ | iPhone 17 Pro / Pro Max / Air, iPhone 18 Pro; M4/M5 iPad Pro | 4 GiB | 4 / 5 on iPhone, 4 / 6 on iPad |
 
@@ -82,12 +85,29 @@ pinch-zoomed. Only the M5 iPad Pro has been tested on a device so far.
 
 Since build 27, setup measures the per-app limit (`os_proc_available_memory()`
 plus the footprint) and runs the same memory plan a boot uses. If not even the
-2 GB tier fits, setup stops before anything is downloaded. The `setup:` line
+1 GB tier fits, setup stops before anything is downloaded. The `setup:` line
 in `ideck.log` records the limit and the planned guest size.
 
 Free Apple ID signatures last 7 days. iDeck reads its embedded provisioning
 profile, logs the expiry (`signing profile:`), shows it in setup and in
 Diagnostics, and warns on Home from 2 days before it expires.
+
+### What a 3 GB iPhone is up against
+
+- **App memory limit: not measured by iDeck.** The core tests assume 1400 MiB.
+  A developer reports crashes at 1.52 GB on 3 GB devices, which Apple's engineer
+  attributes to address space, adding that the memory really available is
+  generally well below 1 GB (Apple Developer Forums, thread 826949).
+- **Address space.** In the kernel of iOS 16 (XNU 8792, `pmap_max_64bit_offset`)
+  a device with 3 GB or less gives an app a map that ends at 11.4 GiB, most of
+  it taken by the system libraries. The `increased-memory-limit` or
+  `extended-virtual-addressing` entitlement lifts that to 63 GiB
+  (`proc_apply_jit_and_jumbo_va_policies`). Guest RAM needs one gap, and the
+  code cache is mapped twice, so the memory plan takes the free address space
+  into account.
+- **JIT.** StikDebug needs iOS 17.4. On iOS 16 AltServer, on a computer in the
+  same Wi-Fi network, attaches the debugger from AltStore's My Apps, once per
+  start of iDeck. Untested with iDeck.
 
 ## Memory limits
 

@@ -30,7 +30,8 @@ final class ArtworkCache {
     static let shared = ArtworkCache()
     private let cache = NSCache<NSString, UIImage>()
 
-    init() { cache.totalCostLimit = 48 << 20 }
+    /// A share of device RAM: 48 MiB on a 3 GB iPhone, 180 MiB on the M5 iPad.
+    init() { cache.totalCostLimit = Int(IDPlatform.physicalMemory / 64) }
 
     static func url(appid: Int, kind: String) -> URL? {
         // kind: header (460x215), library_600x900, library_hero, capsule_616x353
@@ -44,7 +45,9 @@ final class ArtworkCache {
               let (data, resp) = try? await URLSession.shared.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let img = UIImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key, cost: data.count)
+        // What it takes once drawn (4 bytes a pixel), not the size of the JPEG.
+        let pixels = img.size.width * img.scale * img.size.height * img.scale
+        cache.setObject(img, forKey: key, cost: Int(pixels) * 4)
         return img
     }
 
