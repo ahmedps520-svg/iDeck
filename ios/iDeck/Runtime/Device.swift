@@ -19,6 +19,13 @@ enum Device {
     /// 8 GB class (reports about 7.5 GiB): smaller guest, lighter defaults.
     static var isEightGBClass: Bool { IDPlatform.physicalMemory < (10 << 30) }
 
+    /// StikDebug, the on-device JIT enabler, needs iOS 17.4. On older
+    /// versions a computer has to attach the debugger (AltServer).
+    static var runsStikDebug: Bool {
+        if #available(iOS 17.4, *) { return true }
+        return false
+    }
+
     static var totalCores: Int {
         let p = IDPlatform.performanceCores, e = IDPlatform.efficiencyCores
         return p + e > 0 ? p + e : ProcessInfo.processInfo.activeProcessorCount

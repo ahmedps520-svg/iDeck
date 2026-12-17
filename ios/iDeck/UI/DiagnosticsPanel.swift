@@ -35,7 +35,8 @@ struct DiagnosticsPanel: View {
                     row("Linux", runtime.phase.traceLabel + elapsed)
                     row("JIT", IDPlatform.isDebuggerAttached
                         ? "enabled (debugger \(IDPlatform.isTraced ? "attached" : "detached"))"
-                        : "NOT enabled (open StikDebug › Enable JIT › iDeck)")
+                        : "NOT enabled (" + (Device.runsStikDebug ? "open StikDebug › Enable JIT › iDeck)"
+                                                     : "enable it from a computer: AltStore › My Apps › hold iDeck)"))
                     row("Memory", "\(IDPlatform.availableMemory >> 20) MiB available · footprint \(IDPlatform.physFootprint >> 20) MiB"
                         + (runtime.plan.map { " · guest \($0.guestMb) MiB" } ?? ""))
                     row("Signing", "\(IDPlatform.signingKind) · app group \(IDPlatform.applicationGroupIdentifier ?? "none")"

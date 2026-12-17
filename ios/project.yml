@@ -9,7 +9,7 @@ name: iDeck
 options:
   bundleIdPrefix: com.ideck
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "16.0"   # the newest iOS of 3 GB iPhones (iPhone X, 8) is 16
   createIntermediateGroups: true
   developmentLanguage: en
 configFiles:

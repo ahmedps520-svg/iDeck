@@ -210,21 +210,33 @@ struct JITHelpView: View {
                 .font(.system(.title2, design: .rounded).weight(.bold)).foregroundStyle(.white)
             Text(runtime.jitProblem)
                 .font(.callout.weight(.semibold)).foregroundStyle(Theme.warning)
-            Text("iDeck emulates an ARM64 PC. \(Device.os) only allows the emulator's JIT while a debugger (StikDebug) is attached. Without it the emulator is far too slow to run.")
+            Text("iDeck emulates an ARM64 PC. \(Device.os) only allows the emulator's JIT once a debugger has attached to the app. Without it the emulator is far too slow to run.")
                 .foregroundStyle(Theme.textSecondary)
             HStack(spacing: 12) {
-                Button("Enable JIT with StikDebug") { runtime.requestJIT() }
-                    .buttonStyle(PrimaryButtonStyle())
+                if Device.runsStikDebug {
+                    Button("Enable JIT with StikDebug") { runtime.requestJIT() }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
                 Button("Check Again") { Task { await runtime.startGaming() } }.buttonStyle(SecondaryButtonStyle())
                 Button("Close", action: onClose).buttonStyle(SecondaryButtonStyle())
             }
-            Text("StikDebug asks you to confirm, attaches with its legacy.js script and returns to iDeck, which then continues by itself.")
-                .font(.caption).foregroundStyle(Theme.textSecondary)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("If that does not work, do it by hand:").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                step(1, "Open StikDebug (LocalDevVPN connected, pairing file imported).")
-                step(2, "Long-press iDeck in its app list › Assign Script › legacy.js (once).")
-                step(3, "Tap Enable JIT for iDeck, and leave StikDebug running in the background.")
+            if Device.runsStikDebug {
+                Text("StikDebug asks you to confirm, attaches with its legacy.js script and returns to iDeck, which then continues by itself.")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("If that does not work, do it by hand:").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    step(1, "Open StikDebug (LocalDevVPN connected, pairing file imported).")
+                    step(2, "Long-press iDeck in its app list › Assign Script › legacy.js (once).")
+                    step(3, "Tap Enable JIT for iDeck, and leave StikDebug running in the background.")
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("This version of \(Device.os) needs a computer for that, once per start of iDeck:")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    step(1, "Start AltServer on a computer in the same Wi-Fi network (iDeck installed with AltStore).")
+                    step(2, "Leave iDeck open in the background and open AltStore › My Apps.")
+                    step(3, "Hold iDeck, choose Enable JIT, then return to iDeck.")
+                }
             }
             Text("State: CS_DEBUGGED \(IDPlatform.isDebuggerAttached ? "yes" : "no") · debugger attached \(IDPlatform.isTraced ? "yes" : "no")"
                  + (IDPlatform.needsTXMJITProtocol ? " · \(Device.os) 26+ (TXM)" : ""))

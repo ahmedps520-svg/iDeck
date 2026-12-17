@@ -204,18 +204,12 @@ final class Installer: ObservableObject {
     }
 
     private func checkDevice() throws {
-        let ram = IDPlatform.physicalMemory >> 30
+        let ram = Device.ramGB
         let model = IDPlatform.modelIdentifier
-        guard ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 17, minorVersion: 0, patchVersion: 0)) else {
-            throw Core.CallError(message: "\(Device.os) 17 or later is required")
-        }
-        guard ram >= 6 else {
-            throw Core.CallError(message: "\(model) has \(ram) GB of memory; iDeck needs at least 8 GB")
-        }
-        // Device RAM alone is not enough: iOS limits each app to a share of it
-        // (5120 MiB measured on an M5 iPad Pro; 8 GB iPhones and the M3 iPad
-        // Air are not measured yet). Check the real limit with the same plan
-        // a boot uses before downloading the runtime and creating the disks.
+        // Device RAM says little: iOS limits each app to a share of it (5120
+        // MiB measured on an M5 iPad Pro; no other device is measured yet).
+        // Check the real limit with the same plan a boot uses before
+        // downloading the runtime and creating the disks.
         let plan = try Core.call("memory.plan", MemoryInputs.measured(Settings.load()), as: MemoryPlan.self)
         DiagLog.write("setup: \(Device.summary), app memory limit \(plan.limitMb) MiB -> Linux \(plan.guestMb) MiB, "
                       + "fits \(plan.fits), tiers \(plan.allowedTiers.map(String.init).joined(separator: "/"))")
