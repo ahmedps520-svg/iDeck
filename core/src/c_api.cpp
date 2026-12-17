@@ -74,6 +74,14 @@ Json journal_op(const Json& args, const std::function<bool(InstallJournal&)>& op
     return j.to_json();
 }
 
+PressureLevel pressure_level(const Json& a) {
+    const std::string level = a["level"].string_or("normal");
+    if (level == "normal") return PressureLevel::Normal;
+    if (level == "warning") return PressureLevel::Warning;
+    if (level == "critical") return PressureLevel::Critical;
+    throw CallError{"unknown pressure level '" + level + "'"};
+}
+
 using Handler = std::function<Json(const Json&)>;
 
 const std::map<std::string, Handler>& handlers() {
@@ -94,14 +102,16 @@ const std::map<std::string, Handler>& handlers() {
              in.va_largest_mb = u64(a, "va_largest_mb");
              return plan_memory(in).to_json();
          }},
+        {"memory.level",
+         [](const Json& a) {
+             Json r = Json::object();
+             r.set("level", pressure_level_name(headroom_level(u64(a, "limit_mb"), u64(a, "available_mb"),
+                                                               pressure_level(a))));
+             return r;
+         }},
         {"memory.pressure",
          [](const Json& a) {
-             std::string level = a["level"].string_or("normal");
-             PressureLevel l = PressureLevel::Normal;
-             if (level == "warning") l = PressureLevel::Warning;
-             else if (level == "critical") l = PressureLevel::Critical;
-             else if (level != "normal") throw CallError{"unknown pressure level '" + level + "'"};
-             PressureActions act = pressure_actions(l, u64(a, "guest_mb"), u64(a, "used_guest_mb"));
+             PressureActions act = pressure_actions(pressure_level(a), u64(a, "guest_mb"), u64(a, "used_guest_mb"));
              Json r = Json::object();
              r.set("drop_guest_caches", act.drop_guest_caches);
              r.set("balloon_target_mb", act.balloon_target_mb);

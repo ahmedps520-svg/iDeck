@@ -19,6 +19,10 @@ constexpr uint64_t kPerCpuMb = 24;        // per-vCPU thread stacks + TCG state
 constexpr uint64_t kSafetyMarginMb = 384;
 constexpr uint64_t kSafetyMarginMinMb = 128;
 
+uint64_t safety_margin_mb(uint64_t limit_mb) {
+    return std::clamp(limit_mb / 8, kSafetyMarginMinMb, kSafetyMarginMb);
+}
+
 // Address space kept for what is mapped besides guest RAM and the TCG cache:
 // QEMU and its libraries, heaps, Metal.
 constexpr uint64_t kAddressReserveMb = 256;
@@ -103,8 +107,7 @@ MemoryPlan plan_memory(const MemoryInputs& in) {
     }
     p.limit_mb = limit;
     int cpus = in.cpus < 1 ? 1 : in.cpus;
-    const uint64_t margin = std::clamp(limit / 8, kSafetyMarginMinMb, kSafetyMarginMb);
-    p.overhead_mb = kAppUiMb + kQemuBaseMb + kPerCpuMb * static_cast<uint64_t>(cpus) + margin;
+    p.overhead_mb = kAppUiMb + kQemuBaseMb + kPerCpuMb * static_cast<uint64_t>(cpus) + safety_margin_mb(limit);
 
     auto charged_guest = [&](uint64_t guest) { return in.ram_file ? guest / 4 : guest; };
     auto cost = [&](uint64_t guest) {
@@ -182,6 +185,16 @@ const char* pressure_level_name(PressureLevel l) {
         case PressureLevel::Critical: return "critical";
     }
     return "normal";
+}
+
+PressureLevel headroom_level(uint64_t limit_mb, uint64_t available_mb, PressureLevel current) {
+    // With an app limit of 3 GiB or more: warning under 384 MiB, critical
+    // under 160 MiB, back to normal above 1 GiB.
+    const uint64_t margin = safety_margin_mb(limit_mb);
+    if (available_mb < margin * 5 / 12) return PressureLevel::Critical;
+    if (available_mb < margin) return PressureLevel::Warning;
+    if (available_mb > margin * 8 / 3) return PressureLevel::Normal;
+    return current;
 }
 
 PressureActions pressure_actions(PressureLevel level, uint64_t guest_mb, uint64_t used_guest_mb) {

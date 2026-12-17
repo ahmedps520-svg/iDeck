@@ -341,6 +341,21 @@ TEST("memory: unknown limit is estimated conservatively") {
     CHECK_EQ(p.guest_mb, 3072u);
 }
 
+TEST("memory: headroom levels scale with the app limit") {
+    using L = PressureLevel;
+    // M5 iPad: 384, 160 and 1024 MiB, as before.
+    CHECK(headroom_level(5120, 383, L::Normal) == L::Warning);
+    CHECK(headroom_level(5120, 384, L::Normal) == L::Normal);
+    CHECK(headroom_level(5120, 159, L::Warning) == L::Critical);
+    CHECK(headroom_level(5120, 1024, L::Warning) == L::Warning);
+    CHECK(headroom_level(5120, 1025, L::Warning) == L::Normal);
+    // 3 GB iPhone: what the plan leaves free is not yet a warning.
+    CHECK(headroom_level(1400, 180, L::Normal) == L::Normal);
+    CHECK(headroom_level(1400, 170, L::Normal) == L::Warning);
+    CHECK(headroom_level(1400, 70, L::Normal) == L::Critical);
+    CHECK(headroom_level(1400, 500, L::Critical) == L::Normal);
+}
+
 TEST("memory: pressure actions") {
     PressureActions n = pressure_actions(PressureLevel::Normal, 4096, 1000);
     CHECK_EQ(n.balloon_target_mb, 4096u);

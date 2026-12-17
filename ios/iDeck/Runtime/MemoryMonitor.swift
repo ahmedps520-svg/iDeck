@@ -48,13 +48,9 @@ final class MemoryMonitor: ObservableObject {
         let fp = IDPlatform.physFootprint
         sample = Sample(footprint: fp, available: avail, level: lastLevel)
         // os_proc_available_memory gives early warning before the system
-        // notification: under 384 MiB of headroom act as "warning", under
-        // 160 MiB as "critical".
-        if avail > 0 {
-            if avail < 160 << 20 { react("critical") }
-            else if avail < 384 << 20 { react("warning") }
-            else if lastLevel != "normal" && avail > 1024 << 20 { react("normal") }
-        }
+        // notification; the core knows how little is little on this device.
+        let headroom = Headroom(limitMb: (avail + fp) >> 20, availableMb: avail >> 20, level: lastLevel)
+        if avail > 0, let now = try? Core.call("memory.level", headroom, as: HeadroomLevel.self) { react(now.level) }
     }
 
     private func react(_ level: String) {
@@ -67,6 +63,16 @@ final class MemoryMonitor: ObservableObject {
         DiagLog.write("memory: \(level) -> \(lastAction ?? "")")
         Task { await apply?(actions) }
     }
+}
+
+private struct Headroom: Encodable {
+    var limitMb: UInt64
+    var availableMb: UInt64
+    var level: String
+}
+
+private struct HeadroomLevel: Decodable {
+    var level: String
 }
 
 private struct PressureRequest: Encodable {

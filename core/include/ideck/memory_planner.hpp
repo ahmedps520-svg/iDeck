@@ -70,6 +70,10 @@ MemoryPlan plan_memory(const MemoryInputs& in);
 
 enum class PressureLevel { Normal, Warning, Critical };
 
+// The level for `available_mb` of headroom below the app limit, before iOS
+// itself reports pressure. Between the thresholds the current level stays.
+PressureLevel headroom_level(uint64_t limit_mb, uint64_t available_mb, PressureLevel current);
+
 struct PressureActions {
     bool drop_guest_caches = false;   // ask agent: sync + drop_caches
     uint64_t balloon_target_mb = 0;   // 0 = leave balloon alone; else guest size
