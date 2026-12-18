@@ -1294,6 +1294,35 @@ def main() -> int:
             report["steam_ui"] = ui
             jit("after-ui")
 
+            # The agent's own measurement of Steam's start (steam.bench,
+            # guest/agent/steam_bench.hpp): what the app runs on a device,
+            # where nobody watches the screen. Here the screen is watched as
+            # well: screen_window_s is, for each start, when the sign-in page
+            # was drawn, counted from the step in which the agent began to
+            # wait for the window (about a second after its start request).
+            bench: dict = {}
+            try:
+                bench = agent.request("steam.bench", {"starts": 1 if a.skip_bench else 2, "idle_s": 20,
+                                                      "cold_first": True, "actions": ["steam://open/games"]},
+                                      timeout=60)
+                t_bench = time.time()
+                drawn: dict = {}  # "start 1 of 2" -> [began to wait, page drawn]
+                while bench.get("state") == "running" and time.time() - t_bench < 3000:
+                    agent.wait_event("__none__", 1)
+                    bench = agent.request("steam.bench", {}, timeout=60)
+                    key, _, what = (bench.get("step") or "").partition(": ")
+                    if what.startswith("waiting"):
+                        times = drawn.setdefault(key, [time.time(), None])
+                        if times[1] is None and sign_in_page_up():
+                            times[1] = time.time()
+                bench["screen_window_s"] = [round(b - t, 1) if b else None for t, b in drawn.values()]
+            except Exception as e:  # noqa: BLE001
+                bench["error"] = str(e)
+            report["steam_bench"] = bench
+            starts = (bench.get("report") or {}).get("starts") or []
+            log("steam-bench", bench, ok=bench.get("state") == "done" and bool(starts)
+                and all(s.get("window_s") is not None for s in starts))
+
         def disk_io() -> dict:
             """The agent's disk counters; {} from an agent without that
             operation (runtimes before 0.1.16)."""

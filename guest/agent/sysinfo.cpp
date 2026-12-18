@@ -105,7 +105,7 @@ std::vector<CpuTimes> read_cpu_times() {
         uint64_t idle = v[3] + v[4];
         uint64_t total = 0;
         for (int i = 0; i < 8; ++i) total += v[i];
-        out.push_back({total - idle, total});
+        out.push_back({total - idle, total, v[4]});
     }
     return out;
 }

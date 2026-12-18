@@ -13,6 +13,7 @@ namespace agent {
 struct CpuTimes {
     uint64_t busy = 0;
     uint64_t total = 0;
+    uint64_t iowait = 0;  // idle with a disk request under way; not in busy
 };
 
 // Aggregate and per-CPU jiffies from /proc/stat (index 0 = aggregate).

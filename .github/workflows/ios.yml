@@ -23,6 +23,10 @@ on:
         description: Publish the sideload build as a release and in the SideStore/AltStore feed
         type: boolean
         default: true
+      auto_benchmark:
+        description: The sideload build measures Steam by itself once per runtime (for a device test; do not publish such a build)
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -106,6 +110,7 @@ jobs:
             IDECK_BUNDLE_ID="$BUNDLE_ID" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             MARKETING_VERSION="$APP_VERSION" \
             IDECK_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-latest/manifest.json" \
+            IDECK_AUTO_BENCHMARK="${{ inputs.auto_benchmark && '1' || '' }}" \
             | tee build/xcodebuild.log | grep -E '(error|warning: unable|BUILD|ARCHIVE)' || true
           test -d build/iDeck.xcarchive/Products/Applications/iDeck.app
       - name: Package IPAs
@@ -141,7 +146,7 @@ jobs:
   publish:
     name: Release the build and update the SideStore/AltStore feed
     needs: sideload
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.bundle_id == 'com.ideck.app' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.auto_benchmark && inputs.bundle_id == 'com.ideck.app' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # One feed update at a time; each one starts from the published feed.
     concurrency:

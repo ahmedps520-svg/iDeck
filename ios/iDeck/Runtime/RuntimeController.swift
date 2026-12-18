@@ -1011,7 +1011,11 @@ final class RuntimeController: ObservableObject {
             await setGuestResolution(width: size.width, height: size.height, refresh: s.refreshHz)
             DiagLog.write("display: \(size.width)x\(size.height) at \(s.refreshHz) Hz requested")
         }
-        Task { await runEngineCheckOnce() }
+        // One after the other: both keep Linux's CPUs busy.
+        Task {
+            await runEngineCheckOnce()
+            await runSteamBenchOnce()
+        }
     }
 
     private static let engineCheckKey = "ideck.engineCheck"
@@ -1278,6 +1282,148 @@ final class RuntimeController: ObservableObject {
     func runBenchmark(quick: Bool) async throws -> [String: Any] {
         guard let agent else { throw Core.CallError(message: "Linux is not running") }
         return try await agent.requestDict("bench.run", ["quick": quick], timeout: 1800)
+    }
+
+    // MARK: Steam benchmark (agent steam.bench, runtime 0.1.20+)
+
+    /// What the Steam benchmark is doing; nil while none runs.
+    @Published private(set) var steamBenchStep: String?
+    /// One line about the last benchmark of this session.
+    @Published private(set) var steamBenchSummary: String?
+    private var steamBenchTask: Task<Void, Never>?
+    private static let steamBenchKey = "ideck.steamBenchDone"
+    /// Set when the app is built (ios.yml, auto_benchmark): such a build
+    /// measures Steam by itself, once per runtime, after Linux has started.
+    nonisolated static let autoBenchmark =
+        (Bundle.main.object(forInfoDictionaryKey: "IDeckAutoBenchmark") as? String) == "1"
+    /// Opened one after the other once Steam has started: the CPU time of
+    /// each is what moving around in Steam costs.
+    private static let steamBenchActions = ["steam://open/downloads", "steam://open/games",
+                                            "steam://url/StoreFrontPage", "steam://open/games"]
+
+    /// Linux measures Steam (guest/agent/steam_bench.hpp): two starts, the
+    /// first with Linux's file cache emptied, then a few of Steam's pages
+    /// and an idle Steam. Steam restarts by itself meanwhile. The result goes
+    /// to Logs/steam-bench.json and, in short, to the log.
+    func startSteamBenchmark(reason: String) {
+        // A client update Steam is installing is never interrupted.
+        guard steamBenchTask == nil, steamUpdate == nil, agent != nil, case .running = phase else { return }
+        steamBenchTask = Task { [weak self] in
+            await self?.runSteamBenchmark(reason: reason)
+            self?.steamBenchTask = nil
+        }
+    }
+
+    func cancelSteamBenchmark() {
+        guard steamBenchTask != nil, let agent else { return }
+        Task { _ = try? await agent.request("steam.bench", ["cancel": true], timeout: 15) }
+    }
+
+    private func runSteamBenchOnce() async {
+        guard RuntimeController.autoBenchmark else { return }
+        let stamp = "\(bootRuntimeVersion)|\(RuntimeController.appBuild)"
+        guard UserDefaults.standard.string(forKey: RuntimeController.steamBenchKey) != stamp else { return }
+        // Steam's journal is first read 20 s after Linux is up: only then is
+        // a client update known. One that runs is waited for (an hour at most).
+        try? await Task.sleep(nanoseconds: 45_000_000_000)
+        for _ in 0..<360 where steamUpdate != nil {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+        }
+        guard steamUpdate == nil, steamBenchTask == nil, agent != nil, case .running = phase else { return }
+        // Marked before it runs: a benchmark that went wrong is not repeated
+        // at every start. Performance has a button for another run.
+        UserDefaults.standard.set(stamp, forKey: RuntimeController.steamBenchKey)
+        startSteamBenchmark(reason: "once for this build and runtime")
+    }
+
+    private func runSteamBenchmark(reason: String) async {
+        guard let agent else { return }
+        steamBenchStep = "starting"
+        steamBenchSummary = nil
+        DiagLog.write("steam bench: started (\(reason))")
+        let began = Date()
+        let s = settings
+        var result: [String: Any] = [
+            "app_build": RuntimeController.appBuild,
+            "runtime": bootRuntimeVersion,
+            "device": Device.summary,
+            "os": "\(Device.os) \(UIDevice.current.systemVersion)",
+            "vcpus": s.profile.cpus,
+            "guest_mb": Int(plan?.guestMb ?? 0),
+            "tb_cache_mb": Int(plan?.tbCacheMb ?? 0),
+            "vulkan": plan?.vulkan ?? false,
+            "native_fp": nativeFPInUse,
+            "steam_settings": ["software_ui": s.steamSoftwareUI, "gpu_ui": s.steamGpuUI,
+                               "light_library": s.steamLightLibrary, "lightweight": s.steamLightweight,
+                               "small_mode": s.steamSmallMode, "in_background": s.steamInBackground],
+            "thermal_before": ProcessInfo.processInfo.thermalState.rawValue,
+            // QEMU's threads with the CPU time each has used so far.
+            "threads_before": IDPlatform.threadActivitySummary(),
+        ]
+        do {
+            var st = try await agent.requestDict("steam.bench", ["starts": 2, "idle_s": 30, "cold_first": true,
+                                                                 "actions": RuntimeController.steamBenchActions],
+                                                 timeout: 30)
+            while (st["state"] as? String) == "running", Date().timeIntervalSince(began) < 3000 {
+                steamBenchStep = (st["step"] as? String) ?? "running"
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                st = try await agent.requestDict("steam.bench", [:], timeout: 30)
+            }
+            result["bench"] = st
+        } catch {
+            // A runtime before 0.1.20 has no steam.bench.
+            result["error"] = error.localizedDescription
+        }
+        result["threads_after_steam"] = IDPlatform.threadActivitySummary()
+        if result["error"] == nil {
+            steamBenchStep = "CPU benchmark"
+            if let cpu = try? await agent.requestDict("bench.run", ["quick": true], timeout: 900) {
+                result["cpu_bench"] = cpu
+            }
+        }
+        result["seconds"] = Int(Date().timeIntervalSince(began))
+        result["thermal_after"] = ProcessInfo.processInfo.thermalState.rawValue
+        result["footprint_mb"] = Int(memory.sample.footprint >> 20)
+        result["available_mb"] = Int(memory.sample.available >> 20)
+        if JSONSerialization.isValidJSONObject(result),
+           let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: Paths.steamBench, options: .atomic)
+        }
+        let summary = RuntimeController.steamBenchSummaryLine(result)
+        DiagLog.write("steam bench: \(summary)")
+        steamBenchSummary = summary
+        steamBenchStep = nil
+        // The benchmark showed Steam for its run and went back to the state
+        // it found; what the screen shows now is sent again.
+        steamScreenSent = nil
+        await sendSteamScreen(reason: "benchmark ended")
+    }
+
+    /// "start 1 (from disk): window 41.2 s, quiet 55.0 s, CPU 77.1 s; ...; idle 0.31 CPUs"
+    nonisolated static func steamBenchSummaryLine(_ result: [String: Any]) -> String {
+        if let error = result["error"] as? String { return "not run: \(error)" }
+        let bench = result["bench"] as? [String: Any] ?? [:]
+        let report = bench["report"] as? [String: Any] ?? [:]
+        func seconds(_ value: Any?) -> String {
+            (value as? NSNumber).map { String(format: "%.1f s", $0.doubleValue) } ?? "none"
+        }
+        var parts: [String] = []
+        for (i, start) in (report["starts"] as? [[String: Any]] ?? []).enumerated() {
+            let cold = (start["cold"] as? Bool) == true ? " (from disk)" : ""
+            let launches = (start["helper_launches"] as? NSNumber)?.intValue ?? 0
+            parts.append("start \(i + 1)\(cold): window \(seconds(start["window_s"])), quiet \(seconds(start["settle_s"])), "
+                         + "CPU \(seconds(start["steam_cpu_s"]))" + (launches > 1 ? ", web helper launched \(launches) times" : ""))
+        }
+        for action in (report["actions"] as? [[String: Any]] ?? []) {
+            let name = (action["url"] as? String ?? "").replacingOccurrences(of: "steam://", with: "")
+            parts.append("\(name): quiet \(seconds(action["settle_s"])), CPU \(seconds(action["steam_cpu_s"]))")
+        }
+        if let idle = report["idle"] as? [String: Any], let cores = idle["steam_cores"] as? NSNumber {
+            parts.append(String(format: "idle %.2f CPUs", cores.doubleValue))
+        }
+        let state = bench["state"] as? String ?? "?"
+        if state != "done" { parts.append("ended as \(state)" + ((report["error"] as? String).map { ": \($0)" } ?? "")) }
+        return parts.joined(separator: "; ")
     }
 
     func setGuestResolution(width: Int, height: Int, refresh: Int = 60) async {

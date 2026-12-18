@@ -43,6 +43,9 @@ settings:
     IDECK_BUNDLE_ID: com.ideck.app
     IDECK_APP_GROUP: group.$(IDECK_BUNDLE_ID)
     IDECK_MANIFEST_URL: ""
+    # "1": the build measures Steam by itself once per runtime (ios.yml,
+    # auto_benchmark; RuntimeController.autoBenchmark).
+    IDECK_AUTO_BENCHMARK: ""
 packages:
   CocoaSpice:
     url: https://github.com/utmapp/CocoaSpice.git

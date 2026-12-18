@@ -23,6 +23,7 @@
 #include "ideck/json.hpp"
 #include "ideck/protocol.hpp"
 #include "process.hpp"
+#include "steam_bench.hpp"
 #include "steam_ui.hpp"
 #include "sysinfo.hpp"
 
@@ -48,6 +49,8 @@ constexpr const char* kStateDir = "/var/lib/ideck";
 
 // Steam UI state (steam.ui); its thread starts in run_agent().
 agent::SteamUi g_steam_ui;
+// A run of steam.bench, on its own thread. After g_steam_ui: it ends first.
+agent::SteamBench g_steam_bench;
 constexpr const char* kDataDiskDev = "/dev/disk/by-id/virtio-ideck-data";
 constexpr size_t kMaxPending = 1 << 20;
 
@@ -390,14 +393,43 @@ Reply execute_slow(const Job& job) {
         // Hands a steam:// URL to the running client (run a game, open the
         // downloads page, ...). Only a fixed set of commands is accepted.
         std::string url = a["url"].as_string();
-        static const char* allowed[] = {"steam://rungameid/", "steam://open/", "steam://nav/", "steam://install/",
-                                        "steam://store/", "steam://url/", "steam://validate/"};
-        bool ok = false;
-        for (const char* p : allowed) ok = ok || url.rfind(p, 0) == 0;
-        for (char ch : url) ok = ok && ch > 0x20 && ch != '\'' && ch != '"' && ch != '`' && ch != '\\';
-        if (!ok) return fail("steam URL not allowed");
+        if (!agent::steam_url_allowed(url)) return fail("steam URL not allowed");
         rep.result = run_to_json({lib("ideck-steam-url"), url}, 30000);
         if (rep.result["exit_code"].as_int() != 0) return fail("Steam did not accept the request");
+        return rep;
+    }
+    if (job.op == "steam.bench") {
+        // Steam's start and use, measured here in the guest (steam_bench.hpp).
+        // With "starts" a run begins: that many starts of Steam (it is
+        // stopped first if it runs; "cold_first": with Linux's file cache
+        // emptied before the first), then the steam:// URLs of "actions",
+        // then an idle sample of "idle_s" seconds. "cancel": true ends a
+        // run. The answer is always the run's status and what it has
+        // measured so far; a run takes minutes, so the caller asks again.
+        if (a["cancel"].as_bool(false)) {
+            g_steam_bench.cancel();
+        } else if (a.contains("starts")) {
+            agent::SteamBench::Options o;
+            const int64_t starts = a["starts"].as_int(1), idle = a["idle_s"].as_int(30);
+            o.starts = static_cast<int>(starts < 1 ? 1 : (starts > 5 ? 5 : starts));
+            o.idle_s = static_cast<int>(idle < 5 ? 5 : (idle > 120 ? 120 : idle));
+            o.cold_first = a["cold_first"].as_bool(false);
+            if (a["actions"].is_array()) {
+                for (const Json& url : a["actions"].items()) {
+                    if (!url.is_string() || !agent::steam_url_allowed(url.as_string()) || o.actions.size() >= 6) {
+                        return fail("actions: at most 6 allowed steam:// URLs");
+                    }
+                    o.actions.push_back(url.as_string());
+                }
+            }
+            // A run stops Steam: not while its client is being installed.
+            if (read_json_file("/home/deck/.local/share/ideck/steam-bootstrap.json")["status"].as_string() ==
+                "installing") {
+                return fail("Steam is being installed");
+            }
+            if (!g_steam_bench.start(o, &g_steam_ui)) return fail("a Steam benchmark is running");
+        }
+        rep.result = g_steam_bench.status();
         return rep;
     }
     if (job.op == "steam.library") {

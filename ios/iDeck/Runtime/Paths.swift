@@ -82,10 +82,12 @@ enum Paths {
     static var guestSteamLog: URL { logs.appendingPathComponent("linux-steam.log") }
     static var guestSessionLog: URL { logs.appendingPathComponent("linux-session.log") }
     static var guestProvisionLog: URL { logs.appendingPathComponent("linux-provision.log") }
+    /// The last Steam benchmark (RuntimeController.startSteamBenchmark).
+    static var steamBench: URL { logs.appendingPathComponent("steam-bench.json") }
     /// Every log worth sending when something went wrong.
     static var allLogs: [URL] {
         [appLog, previousAppLog, crashLog, qemuLog, consoleLog, displaySnapshot,
-         guestSteamLog, guestSessionLog, guestProvisionLog].filter { fm.fileExists(atPath: $0.path) }
+         guestSteamLog, guestSessionLog, guestProvisionLog, steamBench].filter { fm.fileExists(atPath: $0.path) }
     }
 
     static var activeRuntimeVersion: String? {

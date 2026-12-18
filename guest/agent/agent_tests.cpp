@@ -1,6 +1,7 @@
 // Host-runnable tests for the agent's pure parsing and mapping logic.
 #include "../../core/tests/testing.hpp"
 #include "gamepad.hpp"
+#include "steam_bench.hpp"
 #include "steam_ui.hpp"
 #include "sysinfo.hpp"
 
@@ -221,6 +222,85 @@ TEST("agent: Steam UI helpers") {
     // Without its thread (not started here) a request returns the last status.
     SteamUi ui;
     CHECK(ui.request("away", 10).is_object());
+}
+
+TEST("agent: Steam benchmark helpers") {
+    // webhelper.txt of a restart in CI (run 50345420879): the shared context
+    // first under its browser's number, then two windows of Steam's own.
+    const std::string log =
+        "[2026-12-18 17:40:28] UB-65536: STARTUP BrowserCreated t=6.679 +0.0ms from create\n"
+        "[2026-12-18 17:40:28] UB-65536: SetName: SP Shared JS Context\n"
+        "[2026-12-18 17:40:30] SP Shared JS Context: STARTUP ResourceHandler slow 9.5ms "
+        "request:https://steamloopback.host/index.html?LOCAL_HOSTNAME=ideck\n"
+        "[2026-12-18 17:40:30] SP Shared JS Context: STARTUP FirstPaint t=8.094 +1415.1ms from create\n"
+        "[2026-12-18 17:40:32] SP Shared JS Context-'SharedJSCo': STARTUP LoadEnd t=10.493 +3813.9ms from create\n"
+        "[2026-12-18 17:40:32] SP Shared JS Context-'SharedJSCo': STARTUP ResourceHandler calls=10 total=19.3ms\n"
+        "[2026-12-18 17:40:45] SP DesktopLoginWindow_uid0: AfterCreated handle:131073 type:4: (0, 0) 700x440\n"
+        "[2026-12-18 17:40:45] SP DesktopLoginWindow_uid0: STARTUP BrowserCreated t=26.983 +0.0ms from create\n"
+        "[2026-12-18 17:40:49] SP DesktopLoginWindow_uid0: STARTUP LoadEnd t=27.569 +586.3ms from create\n"
+        "[2026-12-18 17:40:50] Someone's page title: STARTUP LoadEnd t=30.0 +1.0ms from create\n"
+        "[2026-12-18 17:40:50] SP https://example.com/a: STARTUP LoadEnd t=31.0 +1.0ms from create\n";
+    const std::vector<StartupMark> marks = parse_startup_marks(log);
+    CHECK_EQ(marks.size(), 4u);
+    CHECK_EQ(marks[0].window, std::string("SP Shared JS Context"));
+    CHECK_EQ(marks[0].mark, std::string("FirstPaint"));
+    CHECK_EQ(marks[0].t, 8.094);
+    CHECK_EQ(marks[1].window, std::string("SP Shared JS Context"));  // without the page's short name
+    CHECK_EQ(marks[1].mark, std::string("LoadEnd"));
+    CHECK_EQ(marks[2].window, std::string("SP DesktopLoginWindow_uid0"));
+    CHECK_EQ(marks[2].mark, std::string("BrowserCreated"));
+    CHECK_EQ(marks[3].mark, std::string("LoadEnd"));
+    CHECK_EQ(marks[3].t, 27.569);
+    CHECK(is_shared_context(marks[1].window));
+    CHECK(!is_shared_context(marks[3].window));
+    CHECK(parse_startup_marks("").empty());
+    CHECK(parse_startup_marks("SP X: STARTUP LoadEnd t=1.0\n").empty());  // no time stamp before the name
+
+    // steamui_html.txt: the newest request counts; Steam's restart of the helper.
+    const std::string html =
+        "[2026-12-18 17:44:05] STARTUP SteamUI browser requested at +9413ms\n"
+        "[2026-12-18 17:47:39] Started webhelper process 886\n"
+        "[2026-12-18 17:47:39] Restart webhelper process, counter 2\n"
+        "[2026-12-18 17:47:39] Shutting down webhelper process 886\n"
+        "[2026-12-18 17:47:39] STARTUP SteamUI browser requested at +32368ms\n";
+    CHECK_EQ(browser_requested_ms(html), static_cast<int64_t>(32368));
+    CHECK_EQ(browser_requested_ms("no such line\n"), static_cast<int64_t>(-1));
+    CHECK_EQ(browser_requested_ms("STARTUP SteamUI browser requested at +soon"), static_cast<int64_t>(-1));
+    CHECK_EQ(count_lines_with(html, "Restart webhelper process"), 1);
+    CHECK_EQ(count_lines_with(html, "webhelper process"), 3);
+    CHECK_EQ(count_lines_with(html, "x x"), 0);
+    CHECK_EQ(count_lines_with("a a a", "a"), 1);  // lines, not occurrences
+
+    // 100 ticks a second. Ten seconds at half a CPU are quiet under 0.6,
+    // not under 0.5; nine seconds are too few to say.
+    std::vector<CpuSample> samples(10, CpuSample{50, 1000});
+    CHECK(cpu_quiet(samples, 100, 10, 0.6));
+    CHECK(!cpu_quiet(samples, 100, 10, 0.5));
+    samples.pop_back();
+    CHECK(!cpu_quiet(samples, 100, 10, 0.6));
+    // A busy start before the quiet seconds does not count against them.
+    samples.assign(5, CpuSample{200, 1000});
+    samples.insert(samples.end(), 10, CpuSample{20, 1000});
+    CHECK(cpu_quiet(samples, 100, 10, 0.6));
+    samples.push_back(CpuSample{900, 1000});
+    CHECK(!cpu_quiet(samples, 100, 10, 0.6));
+    // Steps of two seconds on a busy guest: 100 ticks in each are half a CPU.
+    samples.assign(5, CpuSample{100, 2000});
+    CHECK(cpu_quiet(samples, 100, 10, 0.6));
+    samples.assign(5, CpuSample{130, 2000});
+    CHECK(!cpu_quiet(samples, 100, 10, 0.6));
+    CHECK(!cpu_quiet(samples, 0, 10, 0.6));
+
+    CHECK(steam_url_allowed("steam://open/games"));
+    CHECK(steam_url_allowed("steam://url/StoreFrontPage"));
+    CHECK(!steam_url_allowed("steam://open/games; reboot"));
+    CHECK(!steam_url_allowed("steam://run/70"));
+    CHECK(!steam_url_allowed("https://example.com/"));
+    CHECK(!steam_url_allowed("steam://open/'x'"));
+
+    // Without a run its status is "idle"; a host build has no Steam to start.
+    SteamBench bench;
+    CHECK_EQ(bench.status()["state"].as_string(), std::string("idle"));
 }
 
 TEST("agent: fpcheck comparison with the hardware reference") {

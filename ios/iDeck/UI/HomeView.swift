@@ -15,6 +15,12 @@ struct HomeView: View {
                     NoticeCard(icon: "exclamationmark.triangle.fill", title: "The last session ended unexpectedly",
                                message: notice) { runtime.previousSessionNotice = nil }
                 }
+                if let step = runtime.steamBenchStep {
+                    // The cross ends the measurement; Steam keeps running.
+                    NoticeCard(icon: "stopwatch", title: "Measuring Steam",
+                               message: "Steam restarts by itself for about 10 minutes; leave \(Device.name) on and "
+                                   + "Steam alone until this is gone. Now: \(step).") { runtime.cancelSteamBenchmark() }
+                }
                 if !signingNoticeDismissed, let w = SigningProfile.current?.warning(device: Device.name) {
                     NoticeCard(icon: "clock.badge.exclamationmark", title: w.title, message: w.message) {
                         signingNoticeDismissed = true

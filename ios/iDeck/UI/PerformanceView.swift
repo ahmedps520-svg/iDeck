@@ -44,6 +44,29 @@ struct PerformanceView: View {
                 Card {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
+                            Text("Steam benchmark").font(.headline).foregroundStyle(.white)
+                            Spacer()
+                            if runtime.steamBenchStep != nil {
+                                Button("Stop") { runtime.cancelSteamBenchmark() }.buttonStyle(SecondaryButtonStyle())
+                            } else {
+                                Button("Run (≈10 min)") { runtime.startSteamBenchmark(reason: "Performance") }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .disabled(!runtime.isRunning || runtime.steamUpdate != nil)
+                            }
+                        }
+                        Text("Linux restarts Steam twice and measures it: the time to its window, the CPU time it takes, a few of its pages and what it uses when idle. Needs runtime 0.1.20. The result is saved as steam-bench.json with the logs.")
+                            .font(.caption).foregroundStyle(Theme.textSecondary)
+                        if let step = runtime.steamBenchStep {
+                            Text("Now: \(step)").font(.caption.monospaced()).foregroundStyle(.white)
+                        } else if let summary = runtime.steamBenchSummary {
+                            Text(summary).font(.caption.monospaced()).foregroundStyle(.white)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                Card {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
                             Text("CPU benchmark").font(.headline).foregroundStyle(.white)
                             Spacer()
                             Button(benching ? "Running…" : "Run (≈2 min)") {
