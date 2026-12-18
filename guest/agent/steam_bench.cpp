@@ -209,6 +209,7 @@ SteamProcs scan_steam() {
     SteamProcs s;
     DIR* d = opendir("/proc");
     if (!d) return s;
+    std::vector<HelperMain> mains;
     while (dirent* e = readdir(d)) {
         char* end = nullptr;
         const long pid = std::strtol(e->d_name, &end, 10);
@@ -222,10 +223,11 @@ SteamProcs scan_steam() {
         s.ticks[static_cast<int>(pid)] = st.ticks;
         s.rss_pages += st.rss_pages;
         if (st.comm == "steamwebhelper" && chromium_process_type(cmdline) == "browser") {
-            s.browsers[static_cast<int>(pid)] = st.start_ticks;
+            mains.push_back({static_cast<int>(pid), st.ppid, st.start_ticks});
         }
     }
     closedir(d);
+    for (const HelperMain& h : launched_helpers(mains)) s.browsers[h.pid] = h.start_ticks;
     return s;
 }
 

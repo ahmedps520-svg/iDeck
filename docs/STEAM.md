@@ -139,6 +139,8 @@ In the app: Performance has a **Steam benchmark** card (two starts, the first fr
 A build made with `ios.yml`'s `auto_benchmark` runs it by itself, once per runtime, when Linux is up and no client update of Steam's is running. Such a build is for one device test and is never published.
 
 - The boot test runs the same operation and watches the screen beside it (`steam_bench` in `report.json`, with `screen_window_s`).
+- **Checked in CI (run 50380925244, slow machine, 4 GiB, one start from disk):** `window_s` 30.1 s; the sign-in page was on the screen about 37 s after the same request; `settle_s` 47.8 s, so Steam was quiet from 37.8 s. The start took 82.9 CPU-seconds and an idle Steam 0.18 CPUs. So `window_s` is when Steam's window exists and has loaded, and `settle_s` less the 10 quiet seconds is close to when its page is drawn.
+  - That run reported two launches of the web helper where there was one: a child the helper had just forked still had the helper's command line. Such a process is no longer counted (`launched_helpers`).
 - **Not yet run on a device.** Steam's marks have only been seen for the sign-in window; the main window's name after sign-in is not known yet.
 
 ## Restarts and the start limit

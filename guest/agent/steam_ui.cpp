@@ -64,6 +64,16 @@ double process_age_s(uint64_t start_ticks, long ticks_per_s, double uptime_s) {
     return age < 0 ? 0 : age;
 }
 
+std::vector<HelperMain> launched_helpers(const std::vector<HelperMain>& browser_like) {
+    std::vector<HelperMain> out;
+    for (const HelperMain& h : browser_like) {
+        bool forked = false;
+        for (const HelperMain& other : browser_like) forked = forked || other.pid == h.ppid;
+        if (!forked) out.push_back(h);
+    }
+    return out;
+}
+
 std::vector<std::string> xdotool_chain(const std::string& command, const std::vector<std::string>& ids) {
     std::vector<std::string> argv = {"env", "DISPLAY=:0", "xdotool"};
     for (const auto& id : ids) {
@@ -222,6 +232,7 @@ ProcScan scan_processes() {
     clock_gettime(CLOCK_BOOTTIME, &up);
     const double uptime_s = static_cast<double>(up.tv_sec) + static_cast<double>(up.tv_nsec) / 1e9;
     const long ticks_per_s = sysconf(_SC_CLK_TCK);
+    std::vector<HelperMain> mains;
     while (dirent* e = readdir(d)) {
         char* end = nullptr;
         long pid = std::strtol(e->d_name, &end, 10);
@@ -236,8 +247,7 @@ ProcScan scan_processes() {
             // One more read, for the browser process alone: the process
             // Steam launches, which starts the other helpers.
             if (chromium_process_type(cmdline) == "browser" && parse_proc_stat(read_text(dir + "/stat", 1024), st)) {
-                const double age = process_age_s(st.start_ticks, ticks_per_s, uptime_s);
-                if (age >= 0 && (s.helper_age_s < 0 || age < s.helper_age_s)) s.helper_age_s = age;
+                mains.push_back({static_cast<int>(pid), st.ppid, st.start_ticks});
             }
         }
         if (comm == "steam") s.client = true;
@@ -245,6 +255,10 @@ ProcScan scan_processes() {
         if (!s.game && is_game_launch_cmdline(cmdline)) s.game = true;
     }
     closedir(d);
+    for (const HelperMain& h : launched_helpers(mains)) {
+        const double age = process_age_s(h.start_ticks, ticks_per_s, uptime_s);
+        if (age >= 0 && (s.helper_age_s < 0 || age < s.helper_age_s)) s.helper_age_s = age;
+    }
     return s;
 }
 

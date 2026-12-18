@@ -458,6 +458,7 @@ bool parse_proc_stat(const std::string& stat, ProcStat& out) {
     std::vector<std::string> f;  // f[0] is field 3 (state), so field N is f[N - 3]
     for (std::string w; rest >> w;) f.push_back(w);
     if (f.size() < 22) return false;
+    out.ppid = std::atoi(f[1].c_str());
     out.sys_ticks = std::strtoull(f[12].c_str(), nullptr, 10);
     out.ticks = std::strtoull(f[11].c_str(), nullptr, 10) + out.sys_ticks;
     out.nice = std::atoi(f[16].c_str());

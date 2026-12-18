@@ -1329,6 +1329,29 @@ helper in brackets.
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: the Steam benchmark beside the screen (run 50380925244)
+
+Commit 4b58b4f, version 0.1.20 not published, slow kind of machine
+(`0x41/0xd49`), the main boot (4096 MiB, 4 vCPUs). The agent's `steam.bench`
+ran one start with Linux's file cache emptied, opened `steam://open/games`
+and sampled 20 s of idle, while the test watched the screen.
+
+| | Agent (`steam.bench`) | Screen |
+|---|---|---|
+| Sign-in window | 30.1 s (`window_s`, the window's `LoadEnd`) | page drawn about 37 s after the request (35.9 s after the agent began to wait) |
+| Steam quiet | from 37.8 s (`settle_s` 47.8 s less the 10 quiet seconds) | |
+| CPU time of the start | 82.9 s of Steam's processes; all CPUs busy 90.8 s, waiting for the disk 0.5 s | |
+| Idle Steam | 0.18 CPUs, 8 processes | |
+
+- The step passed (`steam-bench`); the whole benchmark took 95 s.
+- **Wrong in this run:** it reported two launches of the web helper. Steam's
+  and Chromium's logs have one. A child the helper had just forked was seen
+  with the helper's command line; fixed in the commit after af87c90.
+- The page it opened changes nothing on the sign-in page: 2.2 CPU-seconds.
+
+Not verified: the benchmark on an iPhone or iPad, and with a signed-in
+Steam.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:

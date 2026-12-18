@@ -69,6 +69,18 @@ int webhelper_nice_for(const std::string& state, bool game_running, double helpe
 // Seconds a process has run: its start in /proc/<pid>/stat (clock ticks
 // since boot) against the time since boot.
 double process_age_s(uint64_t start_ticks, long ticks_per_s, double uptime_s);
+// A process with the command line of the web helper's main ("browser")
+// process: its pid, its parent's, and its start in clock ticks since boot.
+struct HelperMain {
+    int pid = 0;
+    int ppid = 0;
+    uint64_t start_ticks = 0;
+};
+// Those of them that Steam launched. A child the helper has forked has the
+// helper's own command line until it runs its program, which takes long
+// enough here to be seen (CI run 50380925244 counted one as a second
+// launch): one whose parent is in the list is left out.
+std::vector<HelperMain> launched_helpers(const std::vector<HelperMain>& browser_like);
 // The argv for one xdotool run that applies `command` to every id
 // (xdotool chains commands: "windowminimize 1 windowminimize 2").
 std::vector<std::string> xdotool_chain(const std::string& command, const std::vector<std::string>& ids);

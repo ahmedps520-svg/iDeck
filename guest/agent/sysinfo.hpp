@@ -94,6 +94,7 @@ std::vector<DiskIo> parse_diskstats(const std::string& text);
 
 struct ProcStat {
     std::string comm;
+    int ppid = 0;
     uint64_t ticks = 0;      // utime + stime, in clock ticks
     uint64_t sys_ticks = 0;  // stime alone: the part spent in the kernel
     int nice = 0;

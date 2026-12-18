@@ -106,6 +106,7 @@ TEST("agent: /proc/<pid>/stat and status parsing") {
         "123456789 2048 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 2 0 0 0 0 0",
         st));
     CHECK_EQ(st.comm, std::string("Web Content (x)"));
+    CHECK_EQ(st.ppid, 1);
     CHECK_EQ(st.ticks, 1000u);
     CHECK_EQ(st.sys_ticks, 250u);
     CHECK_EQ(st.nice, 5);
@@ -179,6 +180,13 @@ TEST("agent: Steam UI helpers") {
     CHECK_EQ(process_age_s(1000, 100, 25.0), 15.0);
     CHECK_EQ(process_age_s(1000, 100, 9.0), 0.0);  // the clock read before the process started
     CHECK_EQ(process_age_s(1000, 0, 25.0), -1.0);
+    // Steam (pid 500) launched helpers 600 and 900; 650 is a child 600 has
+    // forked that still has 600's command line.
+    const std::vector<HelperMain> launched = launched_helpers({{600, 500, 1000}, {650, 600, 1600}, {900, 500, 4000}});
+    CHECK_EQ(launched.size(), 2u);
+    CHECK_EQ(launched[0].pid, 600);
+    CHECK_EQ(launched[1].pid, 900);
+    CHECK_EQ(launched_helpers({}).size(), 0u);
 
     auto argv = xdotool_chain("windowminimize", {"1", "2"});
     CHECK_EQ(argv.size(), 7u);
