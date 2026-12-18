@@ -757,6 +757,26 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 - **What iDeck did to a starting helper:** its agent puts every web helper at the lowest priority (nice 19) while the app shows its own screens, which is the state from the moment Linux is ready until the Linux screen is opened. So a Steam that started behind the app's screens had its helper held back from its first seconds. From runtime 0.1.20 a helper keeps the normal priority for its first two minutes in every state. With enough free vCPUs the priority changes nothing; what it did with 2 to 4 busy ones is not measured.
 - **The plan's row for a 3 GB iPhone took 65% longer than the large row in the first start and 35% in the restart.** Over the three runs with that row: 30, 60 and 65% in the first start, 45, 46 and 35% in the restart.
 
+**Who goes first, Steam or its helper: no rule. What comes before a second launch is a 15 s limit in Chromium (runs 50368055763 and 50369379411).** The agent gave a starting web helper a priority ahead of Steam (nice -10), then behind it (19), between plain restarts (0). The first run landed on the slow kind of machine and ran its rows on all 4 processors; the second on the fast kind, with the small rows on 1 and 2 processors. Times are from Steam's start to the sign-in page; in brackets the launches of the web helper.
+
+| Linux | Run | First start | Plain | Helper ahead | Helper behind | Behind the app's screens | Plain again |
+|---|---|---|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs | slow machine | 42.4 s (1) | 37.4 s (1) | | | | |
+| 4096 MiB, 4 vCPUs | fast machine | 23.1 s (1) | 16.9 s (1) | | | 19.2 s (1) | |
+| 768 MiB, 2 vCPUs | slow machine | 162.9 s (3) | 122.6 s (2) | 78.3 s (1) | 109.7 s (1) | | 119.3 s (2) |
+| 768 MiB, 2 vCPUs | fast, 1 processor | 197.7 s (3) | 113.7 s (2) | 123.5 s (2) | 147.5 s (3) | 116.4 s (1) | 136.1 s (2) |
+| 1024 MiB, 4 vCPUs | slow machine | 60.2 s (1) | **no window in 600 s** (1) | 56.3 s (1) | 73.7 s (2) | | 53.1 s (1) |
+| 1024 MiB, 4 vCPUs | fast, 2 processors | 74.7 s (1) | 37.2 s (1) | 34.1 s (1) | 34.1 s (1) | 40.6 s (1) | 32.6 s (1) |
+
+- **The priority decides nothing.** With 768 MiB the helper ahead of Steam had one launch and the fastest start in one run, two launches and no gain in the other. Behind Steam it had one, two and three launches. The agent's value for a starting helper stays 0.
+- **A start behind the app's screens works.** The helper kept its starting priority while the app was on its own screens (before runtime 0.1.20 it was held at 19 there), there was one launch in all three rows, and the sign-in page was on the screen 1.0 to 1.1 s after the Linux screen opened.
+- **What comes before a second launch.** Chromium's log of the helper (`cef_log.txt`) has the line `ChildThreadImpl::EnsureConnected()` from one of the helper's child processes, 19.4 to 29.1 s after the helper's start. In these two runs and run 50345420879, leaving out each image's first start (its helper is always launched again, for the sandbox), Steam launched a further helper 32 times. 18 of those came 5 to 17 s after that line (29 s once). Of the other 14, 13 replaced a helper that was a replacement itself, and one was the helper ahead of Steam. The fast run 50345146544 has neither the line nor a second launch.
+- **The line is a child ending itself.** In Chromium 126's source (`content/child/child_thread_impl.cc`) a child process ends itself if the browser process has not connected to it within 15 s of the child's own start (`kConnectionTimeoutS`). The helper starts its GPU, network and storage processes with itself, so on a slow start one of them gives up about 20 s in. Which one is not in the log; each of the six helpers that lived on logged `Network service crashed, restarting service` 1.5 to 5.3 s later. Why Steam then launches a new helper is its own rule: its programs hold the message `Restarting webhelper process due to IPC timeout`.
+- **It can end a start.** Six helpers had the line and were not replaced. One of those starts, the plain restart of the 3 GB plan's row on the slow machine, stayed without a window for the 600 s the test waits: its shared page was created and painted once and never finished loading.
+- **Steam itself can die at the relaunch.** In three starts (two with 1 vCPU in run 50345420879, one first start with 768 MiB here) Steam's own process was killed with a bus error 29 to 43 s after a crash dump written while its helpers were being relaunched. systemd started Steam again and that start drew its page. The 197.7 s above is such a start: two helpers under the first Steam, one under the second.
+- **Chromium has a switch for the limit:** `--ipc-connection-timeout=<seconds>`, which the browser process passes on to its children (`browser_child_process_host_impl.cc`). The run after these gives the helper 300 s against none, twice each.
+- Typed text was drawn in every start that had a window.
+
 **Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
 
 ## Logged on the iPad from build 34

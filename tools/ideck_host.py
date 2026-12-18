@@ -2001,6 +2001,11 @@ def main() -> int:
                                      "typing_kernel_cpu_s": (v.get("typing") or {}).get("kernel_cpu_s_total"),
                                      "text_drawn": (v.get("typing") or {}).get("text_drawn")}
                                   for k, v in report["boot_ab"].items()})
+            # A row's restart without a window fails the test like one of
+            # the main boot's: run 50368055763 had one and was reported as
+            # passed.
+            if failed_steam_steps(report["steps"]):
+                rc = 1
     except Exception as e:  # noqa: BLE001
         log("error", repr(e), ok=False)
     finally:

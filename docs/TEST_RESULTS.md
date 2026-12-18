@@ -1289,6 +1289,46 @@ the machine was the slow kind (`0x41/0xd49`, 4 processors).
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: who goes first, Steam or its web helper (runs 50368055763 and 50369379411)
+
+Commits 25a21f0 and 6f91bf1, version 0.1.20 not published. The first run
+was on the slow kind of machine (`0x41/0xd49`) with every row on all 4
+processors, the second on the fast kind (`0x41/0xd84`) with the small rows
+on 1 and 2 processors. Only the second has the start behind the app's
+screens. Times from Steam's start to the sign-in page, launches of the web
+helper in brackets.
+
+| Linux | Run | First start | Plain | Helper at -10 | Helper at 19 | Behind the app | Plain again |
+|---|---|---|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs | 50368055763 | 42.4 s (1) | 37.4 s (1) | | | | |
+| 4096 MiB, 4 vCPUs | 50369379411 | 23.1 s (1) | 16.9 s (1) | | | 19.2 s (1) | |
+| 768 MiB, 2 vCPUs | 50368055763 | 162.9 s (3) | 122.6 s (2) | 78.3 s (1) | 109.7 s (1) | | 119.3 s (2) |
+| 768 MiB, 2 vCPUs | 50369379411 | 197.7 s (3) | 113.7 s (2) | 123.5 s (2) | 147.5 s (3) | 116.4 s (1) | 136.1 s (2) |
+| 1024 MiB, 4 vCPUs | 50368055763 | 60.2 s (1) | no window (1) | 56.3 s (1) | 73.7 s (2) | | 53.1 s (1) |
+| 1024 MiB, 4 vCPUs | 50369379411 | 74.7 s (1) | 37.2 s (1) | 34.1 s (1) | 34.1 s (1) | 40.6 s (1) | 32.6 s (1) |
+
+- **Failed: one start.** The plain restart of the 1024 MiB row in run
+  50368055763 showed no window in the 600 s the test waits (step
+  `steam-ab-1024-slow-warm`). The workflow run is nevertheless marked as
+  passed: the test counted only the main boot's restarts. From the commit
+  after 558f7af on, a row's restart without a window fails the run.
+  `provision` is marked failed as in every run.
+- In the first start of the 768 MiB row in run 50369379411 Steam's own
+  process was killed with a bus error (`status=7/BUS`) and systemd started
+  it again; the time is from the first of the two starts.
+- The starting priority of the helper changed neither the launches nor the
+  times in a way that repeats. The start behind the app's screens had one
+  launch in each row and its page 1.0 to 1.1 s after the Linux screen
+  opened.
+- Chromium's log has a child process of the helper giving up after its
+  15 s wait for the helper before 18 of the 32 further launches of a
+  helper in these runs and run 50345420879 (PERFORMANCE.md, "Who goes
+  first").
+- Typed text was drawn in all 26 starts that had a window. Nothing was
+  killed for memory.
+
+Not verified: anything on an iPhone or iPad.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:
@@ -1299,6 +1339,7 @@ Later builds, none of them published or run on a device:
 | 50042823782 | 0529809 | IPA built, with the memory plan for 3 and 4 GB devices |
 | 50051536594 | 82ffe86 | IPA built, with the memory watchdog that scales with the app's limit |
 | 50360903877 | 8601418 | IPA built, with the code cache step of 384 MiB in the memory plan |
+| 50380930549 | 4b58b4f | IPA built with `auto_benchmark`: the Steam benchmark card, and one run of it by itself per runtime |
 
 The first attempts:
 
