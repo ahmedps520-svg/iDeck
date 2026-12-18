@@ -1329,6 +1329,32 @@ helper in brackets.
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: Chromium's watchdog switches on a machine slowed twice (run 50360479548)
+
+Commit 6ae90b2, version 0.1.20 not published. The slow kind of machine
+(`0x41/0xd49`), and the small rows on 1 and 2 of its processors as well
+(later commits leave a slow machine's rows on all four).
+
+| Linux | First start | Restarts | Web helper launches |
+|---|---|---|---|
+| 4096 MiB, 4 vCPUs | 42.0 s | 34.3 s | 1, 1 |
+| 768 MiB, 2 vCPUs on 1 processor | no window | no window in all five | 3, then 2, 6, 6, 8, 4 |
+| 1024 MiB, 4 vCPUs on 2 processors | 161.9 s | no window in all three | 1 in each |
+
+- **Failed: 9 of the 12 starts of the small rows**, 600 s each without a
+  window (steps `steam-boot-768-slow` and eight `steam-ab-…`). The
+  workflow run is marked as passed, as run 50368055763 was.
+- `--disable-gpu-watchdog`, `--disable-hang-monitor` and Steam's
+  `-cef-disable-hang-timeouts` changed nothing: those restarts failed like
+  the plain ones.
+- In the three restarts with 1024 MiB a child process of the helper gave
+  up 21.3 to 22.7 s after the helper's start, and the helper stayed
+  (PERFORMANCE.md, "Who goes first").
+- Steam's own process was killed with a bus error in several of the
+  starts with 768 MiB. Nothing was killed for memory.
+
+Not verified: anything on an iPhone or iPad.
+
 ### CI, 2026-12-18: the Steam benchmark beside the screen (run 50380925244)
 
 Commit 4b58b4f, version 0.1.20 not published, slow kind of machine
