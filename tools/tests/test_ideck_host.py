@@ -286,6 +286,8 @@ class BootAb(unittest.TestCase):
         self.assertEqual(h.boot_argv(argv, h.Boot("slow", cpus=2, host_cpus=1))[:5],
                          ["taskset", "-c", "0-0", "qemu", "-accel"])
         self.assertEqual(h.boot_argv(argv, h.Boot("two", host_cpus=2))[:3], ["taskset", "-c", "0-1"])
+        # On a machine that is slow already the row runs as it is.
+        self.assertEqual(h.boot_argv(argv, h.Boot("two", host_cpus=2)._replace(host_cpus=0)), argv)
 
     def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
         # core's default line is what CI boots; the manifest's is what the

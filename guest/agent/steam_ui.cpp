@@ -9,6 +9,8 @@
 #if defined(__linux__)
 #include <dirent.h>
 #include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "process.hpp"
 #endif
@@ -51,8 +53,15 @@ bool is_steam_cmdline(const std::string& cmdline) {
     return cmdline.substr(0, cmdline.find('\0')).find("/steam") != std::string::npos;
 }
 
-int webhelper_nice_for(const std::string& state, bool game_running) {
+int webhelper_nice_for(const std::string& state, bool game_running, double helper_age_s, int start_nice) {
+    if (helper_age_s >= 0 && helper_age_s < kWebhelperStartSeconds) return start_nice;
     return state == "visible" && !game_running ? 0 : 19;
+}
+
+double process_age_s(uint64_t start_ticks, long ticks_per_s, double uptime_s) {
+    if (ticks_per_s <= 0) return -1;
+    const double age = uptime_s - static_cast<double>(start_ticks) / static_cast<double>(ticks_per_s);
+    return age < 0 ? 0 : age;
 }
 
 std::vector<std::string> xdotool_chain(const std::string& command, const std::vector<std::string>& ids) {
@@ -192,6 +201,9 @@ std::vector<std::string> visible_windows() {
 
 struct ProcScan {
     std::vector<int> webhelpers;
+    // Seconds since Steam launched the web helper's browser process, the
+    // youngest of them; negative with none.
+    double helper_age_s = -1;
     bool game = false;
     bool client = false;  // the Steam client itself
     bool steam = false;   // anything of Steam's (is_steam_cmdline)
@@ -204,6 +216,12 @@ ProcScan scan_processes() {
     ProcScan s;
     DIR* d = opendir("/proc");
     if (!d) return s;
+    // A process's start in /proc/<pid>/stat counts from boot, time asleep
+    // included, as CLOCK_BOOTTIME does.
+    timespec up {};
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    const double uptime_s = static_cast<double>(up.tv_sec) + static_cast<double>(up.tv_nsec) / 1e9;
+    const long ticks_per_s = sysconf(_SC_CLK_TCK);
     while (dirent* e = readdir(d)) {
         char* end = nullptr;
         long pid = std::strtol(e->d_name, &end, 10);
@@ -212,7 +230,16 @@ ProcScan scan_processes() {
         const std::string cmdline = read_text(dir + "/cmdline", 4096);
         if (cmdline.empty()) continue;
         std::string comm = trimmed(read_text(dir + "/comm", 64));
-        if (comm == "steamwebhelper") s.webhelpers.push_back(static_cast<int>(pid));
+        if (comm == "steamwebhelper") {
+            s.webhelpers.push_back(static_cast<int>(pid));
+            ProcStat st;
+            // One more read, for the browser process alone: the process
+            // Steam launches, which starts the other helpers.
+            if (chromium_process_type(cmdline) == "browser" && parse_proc_stat(read_text(dir + "/stat", 1024), st)) {
+                const double age = process_age_s(st.start_ticks, ticks_per_s, uptime_s);
+                if (age >= 0 && (s.helper_age_s < 0 || age < s.helper_age_s)) s.helper_age_s = age;
+            }
+        }
         if (comm == "steam") s.client = true;
         if (!s.steam && is_steam_cmdline(cmdline)) s.steam = true;
         if (!s.game && is_game_launch_cmdline(cmdline)) s.game = true;
@@ -279,7 +306,8 @@ void SteamUi::periodic(const std::string& state, bool check_windows) {
     client_running_ = s.client;
     steam_seen_ = s.steam;
     webhelpers_ = static_cast<int>(s.webhelpers.size());
-    nice_ = webhelper_nice_for(state, game_);
+    helper_age_s_ = s.helper_age_s;
+    nice_ = webhelper_nice_for(state, game_, helper_age_s_, start_nice_.load());
     set_nice(s.webhelpers, nice_);
     if (state == "away" && check_windows) minimize_visible();
 }
@@ -311,6 +339,8 @@ void SteamUi::loop() {
         st.set("state", applied);
         st.set("game_running", game_);
         st.set("webhelper_nice", nice_);
+        // Under kWebhelperStartSeconds the helper is starting; -1 with none.
+        st.set("webhelper_age_s", static_cast<int>(helper_age_s_));
         st.set("webhelpers", webhelpers_);
         st.set("minimized", static_cast<int>(minimized_.size()));
         {
@@ -329,6 +359,7 @@ void SteamUi::loop() {
     (void)game_;
     (void)nice_;
     (void)webhelpers_;
+    (void)helper_age_s_;
     (void)client_running_;
 }
 void SteamUi::transition(const std::string&) {}

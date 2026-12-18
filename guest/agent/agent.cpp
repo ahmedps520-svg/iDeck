@@ -323,6 +323,12 @@ Reply execute_slow(const Job& job) {
             if (!agent::valid_option_words(extra, 1)) return fail("steam_args: options starting with - only");
             env += "IDECK_STEAM_ARGS=\"" + extra + "\"\n";
         }
+        // The nice value of a web helper while it starts (CI A/B runs; the
+        // app does not send this, so its starts have the usual one). Kept
+        // in memory: the agent outlives Steam, not a boot.
+        int64_t start_nice = a["webhelper_start_nice"].as_int(agent::kWebhelperStartNice);
+        if (start_nice < -20 || start_nice > 19) return fail("webhelper_start_nice: -20 to 19");
+        g_steam_ui.set_start_nice(static_cast<int>(start_nice));
         // /var/lib/ideck is read by the launcher; the copy on the library
         // disk survives runtime updates (system disk replacement).
         const std::string paths[] = {std::string(kStateDir) + "/steam.env", "/home/.ideck/steam.env"};

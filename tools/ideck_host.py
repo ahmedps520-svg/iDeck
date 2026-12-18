@@ -841,18 +841,39 @@ def boot_argv(argv: list, row: Boot) -> list:
 # the GPU process, which Steam starts although it draws in software. Now on
 # processors shared between the vCPUs (host_cpus), a slow device whatever
 # the machine: Steam's option, which gives the helper --disable-hang-monitor
-# and --disable-gpu-watchdog, and each of those two by itself.
+# and --disable-gpu-watchdog, and each of those two by itself (run
+# 50360479548).
+# Run 50345420879, the same rows as 50345146544 on a slow machine (40 s for
+# the large row): a second launch in all five starts with 768 MiB and 2 vCPUs,
+# with either option of Steam as without, so it is neither of Chromium's
+# checks. Steam's own log has it: "Restart webhelper process, counter 2",
+# then "Shutting down webhelper process", in the starts where Steam asked for
+# its browser 25 s or more after it had launched the helper; where it asked
+# within 21 s there is none. With 1 vCPU one start had five launches, 21 to
+# 32 s apart, before Steam asked at all, and one never drew a window. Steam's
+# programs hold the message "PushCommand: Restarting webhelper process due to
+# IPC timeout" and no option for that time.
+# Two readings: the helper has to be up within some 20 s of its launch and
+# is not, or Steam's own start keeps it from looking at the helper for that
+# long. In both, the two compete for the vCPUs. Now: who goes first. The
+# agent sets the nice value of a helper in its first two minutes
+# (steam.configure "webhelper_start_nice"): -10 puts it ahead of Steam, 19
+# behind it, which is what the app's "away" did to it until runtime 0.1.19.
+# What the agent's daemon says when the window is seen (ui_at_window) shows
+# the value in force.
 WARM = (("warm", {}),)
-HANG_AB = (("warm", {}), ("nohang", {"steam_args": "-cef-disable-hang-timeouts"}),
-           ("nogpuwatchdog", {"webhelper_args": "--disable-gpu-watchdog"}),
-           ("nohangmonitor", {"webhelper_args": "--disable-hang-monitor"}), ("warm-again", {}))
+START_NICE_AB = (("warm", {}), ("helperfirst", {"webhelper_start_nice": -10}),
+                 ("helperlast", {"webhelper_start_nice": 19}), ("warm-again", {}))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=HANG_AB),
+    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=START_NICE_AB),
     # The plan's row for a 3 GB iPhone, its 4 vCPUs on 2 processors.
-    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2,
-         restarts=(("warm", {}), ("nogpuwatchdog", {"webhelper_args": "--disable-gpu-watchdog"}), ("warm-again", {}))),
+    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2, restarts=START_NICE_AB),
 ]
+# A machine on which the first row's start takes this long is slow as it is
+# (the two kinds seen so far need 20 and 40 s): its rows run on all of its
+# processors, whatever their host_cpus says.
+SLOW_MACHINE_S = 30
 
 
 # Typed into the account-name field of Steam's sign-in window to measure
@@ -1372,6 +1393,12 @@ def main() -> int:
                 agent.request("steam.start", timeout=120)
                 res["started_at"] = t_start
                 first_at, window_at = wait_for_window(label, t_start, limit_s) if blank else (None, None)
+                # The web helper's nice value and age at this moment
+                # (steam_ui.hpp: one that is starting has its own value).
+                try:
+                    res["ui_at_window"] = agent.request("steam.ui", {}, timeout=30).get("daemon")
+                except Exception as e:  # noqa: BLE001
+                    res["ui_at_window"] = {"error": str(e)}
                 # What QEMU's jump caches did during the start.
                 res["jit"] = jit_delta(jit_before, jit_counters())
                 perf_finish(perf_job)
@@ -1803,8 +1830,13 @@ def main() -> int:
 
         if a.steam_boot_ab and window_seen_at is not None:
             report["boot_ab"] = {}
-            for row in BOOT_AB:
-                report["boot_ab"][row.label] = boot_variant(row)
+            slow_machine = False
+            for k, row in enumerate(BOOT_AB):
+                if slow_machine:
+                    row = row._replace(host_cpus=0)
+                res = report["boot_ab"][row.label] = boot_variant(row)
+                if k == 0:
+                    slow_machine = (res.get("steam_to_window_s") or SLOW_MACHINE_S) >= SLOW_MACHINE_S
             log("steam-boot-ab", {k: {f: v.get(f) for f in ("row", "boot_s", "window_s",
                                                              "steam_to_window_s", "error")}
                                   | {"typing_cpu_s": (v.get("typing") or {}).get("cpu_s_total"),

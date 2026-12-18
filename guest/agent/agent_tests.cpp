@@ -110,6 +110,7 @@ TEST("agent: /proc/<pid>/stat and status parsing") {
     CHECK_EQ(st.nice, 5);
     CHECK_EQ(st.threads, 31);
     CHECK_EQ(st.rss_pages, 2048u);
+    CHECK_EQ(st.start_ticks, 900u);
     CHECK(!parse_proc_stat("1234 (truncated) S 1 2", st));
     CHECK(!parse_proc_stat("garbage", st));
 
@@ -163,6 +164,20 @@ TEST("agent: Steam UI helpers") {
     CHECK_EQ(webhelper_nice_for("visible", true), 19);
     CHECK_EQ(webhelper_nice_for("away", false), 19);
     CHECK_EQ(webhelper_nice_for("game", false), 19);
+    // A helper Steam has just launched is not held back, whatever the
+    // screen shows: Steam launches a slow one again.
+    CHECK_EQ(webhelper_nice_for("away", false, 0.0), 0);
+    CHECK_EQ(webhelper_nice_for("game", true, 119.0), 0);
+    CHECK_EQ(webhelper_nice_for("away", false, 120.0), 19);
+    CHECK_EQ(webhelper_nice_for("visible", false, 120.0), 0);
+    // A CI run's own value for that time.
+    CHECK_EQ(webhelper_nice_for("away", false, 5.0, -10), -10);
+    CHECK_EQ(webhelper_nice_for("visible", false, 5.0, 19), 19);
+    CHECK_EQ(webhelper_nice_for("visible", false, 300.0, 19), 0);
+    // 1000 ticks of 1/100 s after boot, 25 s after boot.
+    CHECK_EQ(process_age_s(1000, 100, 25.0), 15.0);
+    CHECK_EQ(process_age_s(1000, 100, 9.0), 0.0);  // the clock read before the process started
+    CHECK_EQ(process_age_s(1000, 0, 25.0), -1.0);
 
     auto argv = xdotool_chain("windowminimize", {"1", "2"});
     CHECK_EQ(argv.size(), 7u);

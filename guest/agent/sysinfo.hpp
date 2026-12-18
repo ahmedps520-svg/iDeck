@@ -98,6 +98,7 @@ struct ProcStat {
     int nice = 0;
     int threads = 0;
     uint64_t rss_pages = 0;
+    uint64_t start_ticks = 0;  // when it started: clock ticks since boot
 };
 // Parses one /proc/<pid>/stat line. The command name may contain spaces and
 // parentheses, so it is the text between the first '(' and the last ')'.

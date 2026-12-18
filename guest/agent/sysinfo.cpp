@@ -462,6 +462,7 @@ bool parse_proc_stat(const std::string& stat, ProcStat& out) {
     out.ticks = std::strtoull(f[11].c_str(), nullptr, 10) + out.sys_ticks;
     out.nice = std::atoi(f[16].c_str());
     out.threads = std::atoi(f[17].c_str());
+    out.start_ticks = std::strtoull(f[19].c_str(), nullptr, 10);
     out.rss_pages = std::strtoull(f[21].c_str(), nullptr, 10);
     return true;
 }

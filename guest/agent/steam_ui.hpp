@@ -15,6 +15,16 @@
 // - steamwebhelper threads run at nice 19 unless Steam is visible and no
 //   game runs. Not SCHED_IDLE: Steam must keep answering, or it reports
 //   "steamwebhelper is not responding".
+// - A web helper Steam has just launched is not held back, whatever the
+//   state: for its first kWebhelperStartSeconds it runs at
+//   kWebhelperStartNice. The app's state is "away" until the Linux screen is
+//   opened, so until runtime 0.1.19 a Steam that started behind iDeck's own
+//   screens had its helper at nice 19 from the first seconds. Steam does not
+//   wait for a slow helper: in CI it launched the helper again, 25 to 32 s
+//   after the first launch, in every start of a 768 MiB guest with 2 slow
+//   vCPUs, and four times, 21 to 32 s apart, in one start with 1 vCPU (run
+//   50345420879, steamui_html.txt: "Restart webhelper process"). That was
+//   with the helper at nice 0; what nice 19 does to it there is not measured.
 //
 // The shell daemon spawned pgrep, runuser and xdotool every 3 s and used
 // 7-15% of a vCPU in CI. This runs in the agent: /proc is read directly,
@@ -48,8 +58,17 @@ bool is_game_launch_cmdline(const std::string& cmdline);
 // "steam..." name in it: Steam's launcher scripts, the client and its
 // helpers. One of them alive is what the app shows as "Steam: running".
 bool is_steam_cmdline(const std::string& cmdline);
-// Nice value for steamwebhelper in a state.
-int webhelper_nice_for(const std::string& state, bool game_running);
+// How long a web helper counts as starting, and its nice value meanwhile.
+constexpr double kWebhelperStartSeconds = 120;
+constexpr int kWebhelperStartNice = 0;
+// Nice value for steamwebhelper in a state. helper_age_s: seconds since
+// Steam launched the helper's browser process (the youngest, if Steam
+// launched it again); negative when there is none.
+int webhelper_nice_for(const std::string& state, bool game_running, double helper_age_s = -1,
+                       int start_nice = kWebhelperStartNice);
+// Seconds a process has run: its start in /proc/<pid>/stat (clock ticks
+// since boot) against the time since boot.
+double process_age_s(uint64_t start_ticks, long ticks_per_s, double uptime_s);
 // The argv for one xdotool run that applies `command` to every id
 // (xdotool chains commands: "windowminimize 1 windowminimize 2").
 std::vector<std::string> xdotool_chain(const std::string& command, const std::vector<std::string>& ids);
@@ -86,6 +105,9 @@ public:
     ideck::Json status();
     // A process of Steam's was there at the last look (at most 3 s ago).
     bool steam_running() const { return steam_seen_.load(); }
+    // The nice value of a starting web helper (steam.configure
+    // "webhelper_start_nice": a CI run that measures another one).
+    void set_start_nice(int nice) { start_nice_ = nice; }
 
 private:
     void loop();
@@ -106,8 +128,10 @@ private:
     bool game_ = false;
     int nice_ = 0;
     int webhelpers_ = 0;
+    double helper_age_s_ = -1;
     bool client_running_ = false;  // the client itself (comm "steam")
     std::atomic<bool> steam_seen_{false};
+    std::atomic<int> start_nice_{kWebhelperStartNice};
 };
 
 }  // namespace agent
