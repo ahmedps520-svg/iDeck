@@ -1229,6 +1229,38 @@ and a restart.
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: two options of Steam against the web helper's second launch (run 50345146544)
+
+Commit cfd5e4f, version 0.1.20 not published. Four boots; the two small
+ones have four restarts each: plain, `-cef-disable-hang-timeouts`,
+`-cef-disable-renderer-restart`, plain. The machine was a fast one
+(`0x41/0xd84`, 4 processors).
+
+| Linux | vCPUs | Code cache | First start | Restarts | Typed text drawn | Web helper launches |
+|---|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 20.3 s | 16.8 s | yes, yes | 1 in each |
+| 1024 MiB | 4 | 256 MiB | 32.4 s | 24.6 s | yes, yes | 1 in each |
+| 768 MiB | 2 | 256 MiB | 63.7 s | 40.3, 35.5, 46.6, 37.2 s | yes in all five | 1 in each |
+| 768 MiB | 1 | 128 MiB | 104.9 s | 101.4, 137.5, 162.8, 101.3 s | yes, not measured, no, no, yes | 1 in each |
+
+- No start had a second launch, so the run does not say whether either
+  option prevents one. Both options reached the helper's command line
+  where they add something (`--disable-hang-monitor --disable-gpu-watchdog`
+  for the first; the second adds no switch).
+- With 1 vCPU the typed text was missing after the two restarts with an
+  option: the keys were sent and the account field stayed empty. In the
+  plain restart before them the measurement failed (the agent's process
+  list did not answer in 30 s). The app never gives Linux fewer than 2
+  vCPUs.
+- Nothing was killed for memory. Only `provision` is marked failed.
+- First run that saves Steam's own logs of every start
+  (`steamlog-<start>-<file>`).
+- `ci.yml` for cfd5e4f shows as failed: its four macOS jobs were cancelled
+  without running a step (no machine). The commit after it, b4c8603, passed
+  in every job.
+
+Not verified: anything on an iPhone or iPad.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:

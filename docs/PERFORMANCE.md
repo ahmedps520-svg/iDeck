@@ -726,6 +726,20 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 - **The web helper is launched twice in the slow starts:** in every restart at 768 MiB, in the three first starts there (their journals have two launches each), and in one restart at 1 GiB. With the third run that is all six starts with 2 vCPUs at 768 MiB, four of the ten at 1 GiB, and none with 4 vCPUs. The second launch comes 26 to 28 s after the first in all five restarts of the two runs, and in four of them Steam uploaded a crash dump of that moment (`crash_…_28.dmp`). This is not the full `/dev/shm` of run 47746336937 (there 10 s apart; here `/dev/shm` held 75 to 125 MB after those starts, of the 717 to 968 MB it may take). A time that fixed looks like a timer; the next run asks whether it is one of Chromium's checks for a hung process.
 - `/dev/shm` could take all of the RAM in the small rows, and the step `steam-htmlcache` passes again with the new client.
 
+**Timeout test (50345146544, commit cfd5e4f): a slow start alone does not bring the second launch.** The run asked whether one of two options of Steam prevents it: `-cef-disable-hang-timeouts` and `-cef-disable-renderer-restart`, one restart each between two plain ones. It landed on a fast machine (`0x41/0xd84`, 4 processors; 20.3 s for the large row, which took 41.3 s in the third run), and no start launched the web helper twice, so it says nothing about the options. It does say when the helper answers: the test now saves Steam's own logs of every start, and `steamui_html.txt` has the moment Steam asks the helper for its browser and the moment the helper answers (`CreateResponse`).
+
+| Linux | vCPUs | Code cache | First start | Restarts | Helper answers Steam after | Sign-in window made after |
+|---|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 20.3 s | 16.8 s | 4 to 6 s | 12 to 15 s |
+| 1024 MiB | 4 | 256 MiB | 32.4 s | 24.6 s | 6 to 7 s | 18 to 24 s |
+| 768 MiB | 2 | 256 MiB | 63.7 s | 35.5 to 46.6 s | 8 to 12 s | 27 to 53 s |
+| 768 MiB | 1 | 128 MiB | 104.9 s | 101.3 to 162.8 s | 15 to 21 s | 73 to 135 s |
+
+- **One launch of the web helper in all 14 starts,** also with 1 vCPU, where the sign-in window came 73 to 135 s after the helper's launch. So it is not the length of a start that brings the second launch.
+- **The crash dump of the earlier second launches is stamped 25 to 31 s after the helper's launch:** about 30 s in the two first starts and 25 to 28 s in the four restarts whose journal has the dump (the stamp has whole seconds, so each is known to 2 s or so). In this run the helper's answer to Steam is the one mark that stays under that, 21 s at most. Whether the second launch is the helper answering too late, or one of Chromium's own checks, is what the next run asks, on processors shared between the vCPUs so that the machine cannot be too fast for it.
+- **The plan's row for a 3 GB iPhone took 60% longer than the large row in the first start and 46% in the restart** (32.4 against 20.3 s, 24.6 against 16.8 s). In the third run it was 30% and 45%.
+- **Typed text was drawn in 11 of the 14 starts.** The three without are restarts with 1 vCPU. In one the measurement itself failed (the agent's process list did not answer in 30 s). In the other two, the two restarts with an option, the keys were sent and the account field stayed empty; in those two the sign-in window had also come 30 and 60 s later than in the plain restarts. Why is not known. The app gives Linux 2 vCPUs at least.
+
 **Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
 
 ## Logged on the iPad from build 34
