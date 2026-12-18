@@ -153,6 +153,10 @@ Json memory_detail() {
     r.set("vmstat", pick(parse_counters(read_text("/proc/vmstat")),
                          {"pswpin", "pswpout", "pgmajfault", "workingset_refault_anon", "workingset_refault_file",
                           "pgscan_direct", "pgsteal_direct", "pgscan_kswapd", "pgsteal_kswapd", "oom_kill"}));
+    // What Linux was told to prefer: 0 never swaps before the file cache is
+    // gone, 100 treats both alike, up to 200 swaps first.
+    const std::string swappiness = trimmed(read_text("/proc/sys/vm/swappiness", 16));
+    if (!swappiness.empty()) r.set("swappiness", static_cast<uint64_t>(std::strtoull(swappiness.c_str(), nullptr, 10)));
     // orig_data_size compr_data_size mem_used_total mem_limit mem_used_max ...
     std::istringstream zram(read_text("/sys/block/zram0/mm_stat"));
     uint64_t orig = 0, compressed = 0, used = 0;

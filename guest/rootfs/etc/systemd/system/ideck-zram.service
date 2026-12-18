@@ -1,7 +1,7 @@
 [Unit]
 Description=Compressed swap in RAM for small iDeck guests
 DefaultDependencies=no
-After=systemd-modules-load.service
+After=systemd-modules-load.service systemd-sysctl.service
 Before=ideck-session.service ideck-steam.service
 
 [Service]

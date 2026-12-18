@@ -771,18 +771,21 @@ def boot_argv(argv: list, row: Boot) -> list:
 # with 4 GiB, 4 vCPUs and a cache of 1 GiB, and QEMU emptied its cache 79
 # times against once. Steam's window buffers in /dev/shm are 2560 x 2560
 # pixels at 960 x 540 as at 1280 x 720.
-# Now: which of the three costs the time (RAM, vCPUs, cache), and the cache of
-# 384 MiB the M5 iPad runs with.
+# Run 50325188957 asks which of the three costs the time (RAM, vCPUs, cache).
+# Now: a small guest swaps to compressed memory. Linux is told to treat
+# swapping and dropping cached files alike (swappiness 100); at 768 MiB a
+# restart of Steam read 770 MB of files again. 180 swaps first. Each size:
+# plain, 180, plain again, so that the spread of two equal boots is known.
 WARM = (("warm", {}),)
+SWAP_180 = ("ideck.swappiness=180",)
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("4096-tb384", tb_mb=384, restarts=WARM),
-    Boot("4096-2cpu", cpus=2, restarts=WARM),
-    Boot("4096-2cpu-tb128", cpus=2, tb_mb=128, restarts=WARM),
-    Boot("1024-2cpu-tb128", memory=1024, cpus=2, tb_mb=128, restarts=WARM),
-    Boot("1024-2cpu-tb256", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("1024-4cpu-tb128", memory=1024, cpus=4, tb_mb=128, restarts=WARM),
-    Boot("1024-4cpu-tb256", memory=1024, cpus=4, tb_mb=256, restarts=WARM),
+    Boot("1024", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("1024-swap180", SWAP_180, memory=1024, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("1024-again", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("768", memory=768, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("768-swap180", SWAP_180, memory=768, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("768-again", memory=768, cpus=2, tb_mb=256, restarts=WARM),
 ]
 
 
