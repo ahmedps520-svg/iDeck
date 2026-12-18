@@ -321,6 +321,7 @@ void SteamBench::run(Options o, SteamUi* ui) {
     std::string error;
     LogTail webhelper{std::string(kLogs) + "webhelper.txt"};
     LogTail html{std::string(kLogs) + "steamui_html.txt"};
+    LogTail cef{std::string(kLogs) + "cef_log.txt"};  // Chromium's own log
     Json starts = Json::array();
 
     for (int i = 0; i < o.starts && error.empty(); ++i) {
@@ -353,6 +354,7 @@ void SteamBench::run(Options o, SteamUi* ui) {
         }
         webhelper.skip_to_end();
         html.skip_to_end();
+        cef.skip_to_end();
         const std::vector<CpuTimes> cpu0 = read_cpu_times();
         agent::run({"systemctl", "reset-failed", kUnit}, 5000);
         const int64_t t0 = steady_ms();
@@ -369,6 +371,7 @@ void SteamBench::run(Options o, SteamUi* ui) {
         std::map<int, double> launches;  // browser process -> seconds after the request
         std::vector<WindowTimes> windows;
         std::string html_text;
+        int gave_up = 0, network_crashes = 0;
         uint64_t steam_ticks = 0;
         double window_s = -1, settle_s = -1, at = 0;
         int64_t last = t0;
@@ -406,6 +409,9 @@ void SteamBench::run(Options o, SteamUi* ui) {
                 }
             }
             html_text += html.more();
+            const std::string cef_text = cef.more();
+            gave_up += count_lines_with(cef_text, "ChildThreadImpl::EnsureConnected");
+            network_crashes += count_lines_with(cef_text, "Network service crashed");
             if (window_s >= 0 && cpu_quiet(samples, hz, kQuietSeconds, kQuietCores)) {
                 settle_s = at;
                 break;
@@ -422,6 +428,11 @@ void SteamBench::run(Options o, SteamUi* ui) {
         s.set("helper_launches", static_cast<int>(sorted.size()));
         s.set("helper_launch_s", std::move(launch_times));
         s.set("helper_restarts_logged", count_lines_with(html_text, "Restart webhelper process"));
+        // A child process of the helper that ended itself because the helper
+        // had not connected to it in Chromium's 15 s; what precedes a second
+        // launch in CI (tools/ideck_host.py, cef_helper_starts).
+        s.set("child_gave_up", gave_up);
+        s.set("network_service_crashes", network_crashes);
         const int64_t requested = browser_requested_ms(html_text);
         s.set("browser_requested_ms", requested < 0 ? Json() : Json(static_cast<long long>(requested)));
         Json ws = Json::array();

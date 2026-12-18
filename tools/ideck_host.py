@@ -308,6 +308,42 @@ def steam_service_starts(journal: str) -> list:
     return out
 
 
+CEF_LINE = re.compile(r"^\[(\d+):(\d+):\d{4}/(\d{2})(\d{2})(\d{2})\.(\d+):[A-Z]+:[A-Za-z_0-9.]+\(\d+\)\] (.*)")
+
+
+def cef_helper_starts(log: str) -> list:
+    """From Chromium's own log of Steam's web helper (cef_log.txt): one entry
+    per start of the helper's browser process, oldest first, with its pid
+    and, in seconds after its first line, what went wrong in its life:
+
+    child_gave_up_s: a child process ended itself because the browser had not
+      connected to it in time (ChildThreadImpl::EnsureConnected; Chromium's
+      limit is 15 s from the child's own start, --ipc-connection-timeout).
+    network_service_crashed_s, gpu_exited_s: what the browser then reports."""
+    starts: list = []
+    for ln in log.splitlines():
+        m = CEF_LINE.match(ln)
+        if not m:
+            continue
+        pid, tid, hh, mm, ss, frac, text = m.groups()
+        t = int(hh) * 3600 + int(mm) * 60 + int(ss) + float("0." + frac)
+        if pid == tid and "This is Chrome version" in text:
+            starts.append({"pid": int(pid), "t": t, "child_gave_up_s": []})
+            continue
+        if not starts:
+            continue
+        after = round((t - starts[-1]["t"]) % 86400, 1)  # a log may pass midnight
+        if "ChildThreadImpl::EnsureConnected" in text:
+            starts[-1]["child_gave_up_s"].append(after)
+        elif "Network service crashed" in text:
+            starts[-1].setdefault("network_service_crashed_s", after)
+        elif "GPU process exited unexpectedly" in text:
+            starts[-1].setdefault("gpu_exited_s", after)
+    for s in starts:
+        del s["t"]
+    return starts
+
+
 def steam_start_marks(journal: str) -> dict:
     """What the journal of ideck-steam.service says about the newest start
     of the Steam client, in seconds:
@@ -865,15 +901,43 @@ def boot_argv(argv: list, row: Boot) -> list:
 # starts Steam until the Linux screen is opened, and what no row has done so
 # far (the agent's state was "visible" in every start). The screen opens
 # after as long as the row's plain restart took (behind_the_app).
+# Runs 50368055763 (slow machine, rows on all its processors) and
+# 50369379411 (fast machine, rows on 1 and 2 processors), who goes first:
+# no rule. With 768 MiB the helper ahead of Steam (-10) had one launch and
+# 78 s against two launches and 120 s in one run, two launches and 124 s
+# against 114 s in the other; behind Steam (19) it had one, two and three
+# launches. A start behind the app's screens had one launch in both rows and
+# its page 1.0 to 1.1 s after the Linux screen opened; the helper kept its
+# starting value there.
+# What Chromium's log (cef_log.txt) shows in those two runs and in run
+# 50345420879, the first start of each image left out (its helper is
+# launched again for the sandbox): of 32 launches of a further helper, 18
+# came after a child process of the helper before had written
+# "ChildThreadImpl::EnsureConnected()", 19.4 to 29.1 s after that helper's
+# start and 5 to 17 s before the next launch (29 s once). Of the other 14,
+# 13 replaced a helper that was a replacement itself (10 with 1 vCPU), and
+# one was the helper ahead of Steam. The fast run 50345146544 has neither
+# the line nor a second launch.
+# In Chromium's source (126.0.6478.183, child_thread_impl.cc) that line is a
+# child ending itself: the browser process has not connected to it within
+# 15 s of the child's own start (kConnectionTimeoutS), and the first
+# children start with the helper. Six helpers had the line and were not
+# replaced; each logged "Network service crashed, restarting service", and
+# one of those starts (1 GiB, 4 vCPUs, run 50368055763) showed no window in
+# 10 minutes.
+# The limit has a switch, --ipc-connection-timeout=<seconds>, which the
+# browser passes on to its children (browser_child_process_host_impl.cc,
+# render_process_host_impl.cc). Now: 300 s against none, twice each in turn.
+# helper_children in each start's result is cef_helper_starts() of its log.
 BEHIND = ("behind", {"behind_app": True})
 WARM = (("warm", {}), BEHIND)
-START_NICE_AB = (("warm", {}), ("helperfirst", {"webhelper_start_nice": -10}),
-                 ("helperlast", {"webhelper_start_nice": 19}), BEHIND, ("warm-again", {}))
+IPC_WAIT = {"webhelper_args": "--ipc-connection-timeout=300"}
+IPC_WAIT_AB = (("warm", {}), ("ipcwait", IPC_WAIT), ("warm-again", {}), ("ipcwait-again", IPC_WAIT))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=START_NICE_AB),
+    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=IPC_WAIT_AB),
     # The plan's row for a 3 GB iPhone, its 4 vCPUs on 2 processors.
-    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2, restarts=START_NICE_AB),
+    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2, restarts=IPC_WAIT_AB),
 ]
 # A machine on which the first row's start takes this long is slow as it is
 # (the two kinds seen so far need 20 and 40 s): its rows run on all of its
@@ -1362,6 +1426,18 @@ def main() -> int:
                     (a.report / f"steamlog-{label}-{name}").write_text(text, encoding="utf-8", errors="replace")
             return sorted(files)
 
+        def helper_children(label: str, res: dict) -> None:
+            """After save_steam_logs(label): res["helper_children"], what
+            Chromium's log says about each web helper of the newest start of
+            Steam (cef_helper_starts). The log goes on from start to start;
+            the newest start's helpers are its last entries."""
+            try:
+                log = (a.report / f"steamlog-{label}-cef_log.txt").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return
+            launches = len(res.get("webhelper_launches") or []) or 1
+            res["helper_children"] = cef_helper_starts(log)[-launches:]
+
         def host_memory() -> dict:
             """QEMU's resident memory on the host (qemu_memory)."""
             try:
@@ -1509,6 +1585,7 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
             save_steam_logs(label)
+            helper_children(label, res)
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
             return res
 
@@ -1856,6 +1933,7 @@ def main() -> int:
                 # has them.
                 res.update({k: v for k, v in steam_start_marks(tail.get("output", "")).items() if k != "launcher_s"})
                 save_steam_logs(f"boot-{label}")
+                helper_children(f"boot-{label}", res)
                 if window_at and starts:
                     res["steam_to_window_s"] = round(res["window_s"] - starts[0], 1)
                 if window_at:

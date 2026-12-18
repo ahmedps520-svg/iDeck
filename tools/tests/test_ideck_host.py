@@ -279,6 +279,26 @@ class BootAb(unittest.TestCase):
         hpp = (Path(__file__).resolve().parents[2] / "guest" / "agent" / "steam_ui.hpp").read_text()
         self.assertIn(f"kWebhelperStartSeconds = {h.WEBHELPER_START_S};", hpp)
 
+    def test_cef_helper_starts(self):
+        log = "\n".join([
+            "[641:641:1218/192148.607580:WARNING:chrome_main_delegate.cc(748)] This is Chrome version 126.0.6478.183 (not a warning)",
+            "[641:700:1218/192150.000000:ERROR:object_proxy.cc(576)] Failed to call method",
+            "[962:962:1218/235950.000000:WARNING:chrome_main_delegate.cc(748)] This is Chrome version 126.0.6478.183 (not a warning)",
+            # A child's own main thread: not a start of the helper.
+            "[1005:1005:1219/000010.400000:INFO:child_thread_impl.cc(942)] ChildThreadImpl::EnsureConnected()",
+            "[962:962:1219/000013.900000:ERROR:network_service_instance_impl.cc(600)] Network service crashed, restarting service.",
+            "[962:962:1219/000020.000000:ERROR:network_service_instance_impl.cc(600)] Network service crashed, restarting service.",
+            "[1218/000021.565714:WARNING:crash_reporting.cc(271)] Failed to set crash key: UserID with value: 0",
+            "[1072:1072:1219/000050.655693:WARNING:chrome_main_delegate.cc(748)] This is Chrome version 126.0.6478.183 (not a warning)",
+            "[1072:1072:1219/000156.000000:ERROR:gpu_process_host.cc(1002)] GPU process exited unexpectedly: exit_code=512",
+        ])
+        self.assertEqual(h.cef_helper_starts(log), [
+            {"pid": 641, "child_gave_up_s": []},
+            {"pid": 962, "child_gave_up_s": [20.4], "network_service_crashed_s": 23.9},
+            {"pid": 1072, "child_gave_up_s": [], "gpu_exited_s": 65.3},
+        ])
+        self.assertEqual(h.cef_helper_starts("no such lines\n"), [])
+
     def test_boot_argv(self):
         argv = ["qemu", "-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max,sve=off",
                 "-smp", "cpus=4,sockets=1,cores=4,threads=1", "-m", "4096M",

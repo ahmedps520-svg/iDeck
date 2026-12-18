@@ -1411,8 +1411,10 @@ final class RuntimeController: ObservableObject {
         for (i, start) in (report["starts"] as? [[String: Any]] ?? []).enumerated() {
             let cold = (start["cold"] as? Bool) == true ? " (from disk)" : ""
             let launches = (start["helper_launches"] as? NSNumber)?.intValue ?? 0
+            let gaveUp = (start["child_gave_up"] as? NSNumber)?.intValue ?? 0
             parts.append("start \(i + 1)\(cold): window \(seconds(start["window_s"])), quiet \(seconds(start["settle_s"])), "
-                         + "CPU \(seconds(start["steam_cpu_s"]))" + (launches > 1 ? ", web helper launched \(launches) times" : ""))
+                         + "CPU \(seconds(start["steam_cpu_s"]))" + (launches > 1 ? ", web helper launched \(launches) times" : "")
+                         + (gaveUp > 0 ? ", \(gaveUp) helper child gave up" : ""))
         }
         for action in (report["actions"] as? [[String: Any]] ?? []) {
             let name = (action["url"] as? String ?? "").replacingOccurrences(of: "steam://", with: "")

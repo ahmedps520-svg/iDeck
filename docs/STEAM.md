@@ -123,6 +123,24 @@ launch-trace AppId=380840 +14s: reaper(S) > steam-launch-wr(S) > FEXInterpreter(
 - The lines are in `linux-steam.log`. The app copies the last 400 lines of Steam's journal, so pull the logs soon after the launch.
 - Checked with a scripted process list (`guest/tests/test_steam_launch_trace.py`). No real game launch has been traced yet.
 
+## Steam benchmark (runtime 0.1.20)
+
+Linux measures Steam itself, because the app cannot tell Steam's window from its loading picture and nobody times a device by hand. The agent operation `steam.bench` (`guest/agent/steam_bench.hpp`) runs on its own thread and is asked for its state until it is done:
+
+- **Starts.** Steam is stopped and started again, up to 5 times. With `cold_first` Linux's file cache is emptied before the first start, so Steam is read from the disk as after a boot. A Steam that is still starting is first given up to 5 minutes to become quiet.
+- **Per start:** how often the web helper was launched and when, Steam's own marks for each of its windows (`BrowserCreated`, `FirstPaint`, `LoadStart`, `LoadEnd` in `webhelper.txt`), `window_s` (the first window's `LoadEnd`, from the start request), `settle_s` (when Steam's processes had averaged under 0.6 CPUs for 10 s), the CPU time Steam's processes took, how long Linux's CPUs were busy or waiting for the disk, and how often a child process of the web helper gave up waiting for it (`child_gave_up`, from Chromium's `cef_log.txt`; in CI that precedes a second launch of the helper).
+- **Pages.** Up to 6 `steam://` addresses from the same list `steam.open` accepts are opened one after the other; for each the time until Steam is quiet again and the CPU time it took. A page that changes nothing still takes the 10 quiet seconds.
+- **Idle.** What Steam uses when nothing happens: CPUs, processes, memory, and Linux's free memory and swap.
+- **What is kept.** Of Steam's logs only its own window names (`SP …`, letters, digits, `_` and spaces) and times. No page titles, addresses or account names.
+- **Safety.** It does not begin while Steam's client is being installed or a game runs, shows Steam for its run and then returns to the state it found, and leaves Steam running whatever happened.
+
+In the app: Performance has a **Steam benchmark** card (two starts, the first from disk; Downloads, Library, Store, Library; 30 s idle; then the quick CPU benchmark). The result is `steam-bench.json` in the Logs folder and one line in `ideck.log`. It also holds the device, the memory plan, Steam's settings, the thermal state before and after and the CPU time of QEMU's threads. The file stays on the device and the PC it is copied to.
+
+A build made with `ios.yml`'s `auto_benchmark` runs it by itself, once per runtime, when Linux is up and no client update of Steam's is running. Such a build is for one device test and is never published.
+
+- The boot test runs the same operation and watches the screen beside it (`steam_bench` in `report.json`, with `screen_window_s`).
+- **Not yet run on a device.** Steam's marks have only been seen for the sign-in window; the main window's name after sign-in is not known yet.
+
 ## Restarts and the start limit
 
 `ideck-steam.service` allows 4 starts in 15 minutes, so a crash loop or a failing install ends. systemd counts every start, also the restarts the app asks for, and each changed Steam switch in Settings is one. Up to runtime 0.1.14 the fifth start in 15 minutes was refused (`start-limit-hit`) and Steam stayed stopped until the limit ran out. CI run 47438014152 hit this twice. From runtime 0.1.15 the agent clears the counter (`systemctl reset-failed`) before a start or restart it was asked for; restarts after a crash still count.
