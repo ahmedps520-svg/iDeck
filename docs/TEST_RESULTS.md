@@ -1148,7 +1148,7 @@ of Linux for each size. Linux up in 20.9 s. Steam had updated its client
   [PERFORMANCE](PERFORMANCE.md#steam-in-a-small-linux-1-gib-768-and-512-mib-ci-2026-12-17).
 - The step `steam-htmlcache` failed: the largest entry of Chromium's code
   cache is 7.1 MB with the new client, and the test expected 16 MB from the
-  old one's 34 MB. The test's number is 4 MB now.
+  old one's 34 MB. The test's number is 6 MB now.
 
 ### CI, 2026-12-17: 1 GiB, 768 and 512 MiB (run 50051272821)
 

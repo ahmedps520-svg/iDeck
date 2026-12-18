@@ -194,8 +194,11 @@ class LightAb(unittest.TestCase):
         # half as much again for the script growing. The limit is an int.
         self.assertGreaterEqual(sizes[0] // 8, 34352000 * 3 // 2)
         self.assertLess(sizes[0], 2 ** 31)
-        self.assertLess(4819040, h.CODE_CACHE_BIG_ENTRY)   # the next largest entry
-        self.assertLess(h.CODE_CACHE_BIG_ENTRY, 34352000)
+        # The main script and the next largest entry, with the client of
+        # 2026-12-07 and with the one of 2026-12-17 (run 50051272821).
+        for main, second in ((34352000, 4819040), (7143816, 1679384)):
+            self.assertLess(second, h.CODE_CACHE_BIG_ENTRY)
+            self.assertLess(h.CODE_CACHE_BIG_ENTRY, main)
 
     def test_shim_switches_are_the_fixed_ones_only(self):
         text = ('    set -- "$@" --disk-cache-size=536870912\n'
