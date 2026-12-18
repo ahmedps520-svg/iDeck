@@ -771,10 +771,11 @@ class Boot(NamedTuple):
     tb_mb: int = 0
     screen: tuple = ()     # (width, height)
     restarts: tuple = ()   # (label, steam.configure options) in this boot
+    host_cpus: int = 0     # QEMU confined to this many of the machine's processors
 
 
 def boot_argv(argv: list, row: Boot) -> list:
-    """QEMU's arguments for one row: `argv` is the main test's."""
+    """The command for one row: `argv` is the main test's QEMU."""
     out = list(argv)
 
     def change(option: str, value) -> None:
@@ -792,6 +793,11 @@ def boot_argv(argv: list, row: Boot) -> list:
         change("-accel", lambda v: re.sub(r"\btb-size=\d+", f"tb-size={row.tb_mb}", v))
     if row.screen:
         out = [re.sub(r"xres=\d+,yres=\d+", "xres={},yres={}".format(*row.screen), v) for v in out]
+    if row.host_cpus:
+        # vCPUs that share processors are slow ones: a slow device on any
+        # test machine. taskset replaces itself with QEMU, so the process
+        # started is QEMU.
+        out = ["taskset", "-c", f"0-{row.host_cpus - 1}"] + out
     return out
 
 
@@ -825,14 +831,27 @@ def boot_argv(argv: list, row: Boot) -> list:
 # (Chromium's own checks for a hung process) and -cef-disable-renderer-restart.
 # With 1 vCPU as well, so that a fast machine shows it too, and with Steam's
 # own logs of each start (save_steam_logs), which say what it waited for.
+# Run 50345146544, on a fast machine (20 s for the large row): one launch in
+# each of its 14 starts, also with 1 vCPU, where the helper answered Steam
+# (CreateResponse in steamui_html.txt) 15 to 21 s after its launch and the
+# sign-in window came after 73 to 135 s. So a slow start as such does not
+# bring the second launch. In the starts that had it (runs 50325188957 and
+# 50327268631) the crash dump's name is stamped about 25 to 31 s after the
+# launch. A guess, not checked against Chromium's source: its watchdog for
+# the GPU process, which Steam starts although it draws in software. Now on
+# processors shared between the vCPUs (host_cpus), a slow device whatever
+# the machine: Steam's option, which gives the helper --disable-hang-monitor
+# and --disable-gpu-watchdog, and each of those two by itself.
 WARM = (("warm", {}),)
 HANG_AB = (("warm", {}), ("nohang", {"steam_args": "-cef-disable-hang-timeouts"}),
-           ("norestart", {"steam_args": "-cef-disable-renderer-restart"}), ("warm-again", {}))
+           ("nogpuwatchdog", {"webhelper_args": "--disable-gpu-watchdog"}),
+           ("nohangmonitor", {"webhelper_args": "--disable-hang-monitor"}), ("warm-again", {}))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("1024", memory=1024, cpus=4, tb_mb=256, restarts=WARM),
-    Boot("768", memory=768, cpus=2, tb_mb=256, restarts=HANG_AB),
-    Boot("768-1cpu", memory=768, cpus=1, tb_mb=128, restarts=HANG_AB),
+    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=HANG_AB),
+    # The plan's row for a 3 GB iPhone, its 4 vCPUs on 2 processors.
+    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2,
+         restarts=(("warm", {}), ("nogpuwatchdog", {"webhelper_args": "--disable-gpu-watchdog"}), ("warm-again", {}))),
 ]
 
 

@@ -283,6 +283,9 @@ class BootAb(unittest.TestCase):
                                "-smp", "cpus=2,sockets=1,cores=2,threads=1", "-m", "1024M",
                                "-device", "virtio-gpu-pci,id=gpu0,xres=960,yres=540", "-append", "quiet kpti=0 audit=0"])
         self.assertEqual(argv[-1], "quiet kpti=0")
+        self.assertEqual(h.boot_argv(argv, h.Boot("slow", cpus=2, host_cpus=1))[:5],
+                         ["taskset", "-c", "0-0", "qemu", "-accel"])
+        self.assertEqual(h.boot_argv(argv, h.Boot("two", host_cpus=2))[:3], ["taskset", "-c", "0-1"])
 
     def test_the_ipad_boots_the_kernel_parameters_ci_measures(self):
         # core's default line is what CI boots; the manifest's is what the
