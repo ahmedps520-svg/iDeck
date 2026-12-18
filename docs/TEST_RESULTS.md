@@ -1131,7 +1131,59 @@ restart rows. Linux up in 20.5 s; Steam's window 567.2 s after the boot.
 
 Not verified: anything on the iPad.
 
+### CI, 2026-12-17: Steam in 4 GiB down to 1 GiB of Linux (run 50040643016)
+
+Commit 6b18800, version 0.1.20 not published, quick Steam test with one boot
+of Linux for each size. Linux up in 20.9 s. Steam had updated its client
+(package 1797451042).
+
+- Steam's sign-in page came up with 4096, 2048, 1536 and 1024 MiB of RAM
+  (2 vCPUs below 4096; at 1024 MiB also with 4 vCPUs and with a code cache of
+  128 MiB). Nothing was killed for memory. Available after typing: 3,336,
+  1,101, 691 and 504 MB.
+- **The times of this run are wrong and not recorded.** The new client shows
+  a splash before the page, and the test took it for the finished window. The
+  test looks for the Sign in button from commit f9e24a3 on.
+- Memory by process and three Chromium options without gain:
+  [PERFORMANCE](PERFORMANCE.md#steam-in-a-small-linux-1-gib-768-and-512-mib-ci-2026-12-17).
+- The step `steam-htmlcache` failed: the largest entry of Chromium's code
+  cache is 7.1 MB with the new client, and the test expected 16 MB from the
+  old one's 34 MB. The test's number is 4 MB now.
+
+### CI, 2026-12-17: 1 GiB, 768 and 512 MiB (run 50051272821)
+
+Commit f9e24a3, version 0.1.20 not published, the same test with the fixed
+window detection and a compressed swap as large as the RAM.
+
+| Linux | Steam's start to the sign-in page | Restart | Typed text drawn | Web helper launches in a start |
+|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs, code cache 1024 MiB | 23.4 s | 16.8 s | yes, yes | 1 |
+| 1024 MiB, 2 vCPUs, code cache 128 MiB | 52.5 s | 41.8 s | yes, yes | 1 |
+| the same with a screen of 960 × 540 | 45.9 s | 36.9 s | yes, yes | 1 |
+| 768 MiB, 960 × 540 | 55.0 s | 53.9 s | yes, yes | 1 |
+| 512 MiB, 960 × 540 | 63.1 s | 66.4 s | yes, yes | 2 |
+
+- Nothing was killed for memory in any row; `/dev/shm` held 0 bytes after
+  each stop of Steam.
+- At 768 MiB Steam's window buffers took 325 of the 358 MB that `/dev/shm`
+  may hold. From commit 99b88dc on a small guest's `/dev/shm` may take as
+  much as its RAM.
+- `ci.yml` passed for f9e24a3. The steps `provision` (as in every run) and
+  `steam-htmlcache` (see the run above) are marked failed in the report.
+
+Not verified: anything on an iPhone or iPad.
+
 ### iOS app builds (`ios.yml`)
+
+Later builds, none of them published or run on a device:
+
+| Run | Commit | Result |
+|---|---|---|
+| 50041444782 | 0366f26 | IPA built. The app's binary needs iOS 16.0, its 37 libraries 15.0 (read from the Mach-O load commands) |
+| 50042823782 | 0529809 | IPA built, with the memory plan for 3 and 4 GB devices |
+| 50051536594 | 82ffe86 | IPA built, with the memory watchdog that scales with the app's limit |
+
+The first attempts:
 
 | Attempt | Result | Fix |
 |---|---|---|

@@ -105,6 +105,11 @@ Diagnostics, and warns on Home from 2 days before it expires.
   (`proc_apply_jit_and_jumbo_va_policies`). Guest RAM needs one gap, and the
   code cache is mapped twice, so the memory plan takes the free address space
   into account.
+- **Linux of that size, in CI only.** In a Linux of 1 GiB with 2 vCPUs and a
+  code cache of 128 MiB Steam's sign-in page came up 46 to 53 s after Steam's
+  start and took typed text, on a CI machine (run 50051272821,
+  [PERFORMANCE](PERFORMANCE.md#steam-in-a-small-linux-1-gib-768-and-512-mib-ci-2026-12-17)).
+  That says nothing about the speed of an A11.
 - **JIT.** StikDebug needs iOS 17.4. On iOS 16 AltServer, on a computer in the
   same Wi-Fi network, attaches the debugger from AltStore's My Apps, once per
   start of iDeck. Untested with iDeck.

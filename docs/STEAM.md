@@ -106,6 +106,7 @@ Steam and its web helper keep their shared memory as files in `/dev/shm`. A Stea
 - The agent operation `shm` reports the size of `/dev/shm`, what is used, and the largest files. The boot test asks at every restart of Steam. After runtime 0.1.19 it also reports the size of `/tmp` and what is used there (memory as well; Steam writes a minidump there at every start).
 - Steam restarting itself, as after a client update, does not stop the service. What that leaves is removed at the next stop.
 - **Measured in CI (run 47759677488):** 22 starts of Steam in one session, a window and one launch of the web helper in each. After each of the 20 stops `/dev/shm` held 0 bytes. A running Steam held 82 to 344 MB there.
+- **In a small guest one running Steam nearly fills it** (CI run 50051272821): 325 MB of the 358 MB that `/dev/shm` takes with 768 MiB of RAM. From runtime 0.1.20 on a guest of up to 1.75 GiB lets `/dev/shm` take as much as its RAM; behind it is a compressed swap of the same size (`zram-swap`). See [PERFORMANCE](PERFORMANCE.md#steam-in-a-small-linux-1-gib-768-and-512-mib-ci-2026-12-17).
 - **Not verified on the iPad.**
 
 ## Game launch trace (runtime 0.1.15)

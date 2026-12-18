@@ -625,6 +625,71 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 - The option reached Steam's command line in both starts. The start, the typing and the large files are the same with it.
 - While typing, the web helper used 35.8 to 36.2 of the 36.7 to 38.6 CPU-seconds and `steam` itself 0.9 to 1.4. Handing the pictures to Steam is not where the time goes.
 
+## Steam in a small Linux: 1 GiB, 768 and 512 MiB (CI, 2026-12-17)
+
+**Why.** An iPhone X has 3 GB of RAM and two fast cores. The memory plan gives such a device 1 GiB of Linux, and the question was whether Steam's client starts in that at all. Both runs use runtime 0.1.19's image with the changes named here (version label 0.1.20, not published), the software-drawn UI, and one boot of Linux for each row. Between the 0.1.19 runs and these Steam updated its client (package 1794536281 before, 1797451042 now), so the numbers here do not compare with those above.
+
+**First run (50040643016, commit 6b18800): the sign-in page comes up down to 1 GiB.**
+
+| Linux | vCPUs | Code cache | Sign-in page | Available after typing | Killed for memory |
+|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | yes | 3,336 MB | 0 |
+| 2048 MiB | 2 | 256 MiB | yes | 1,101 MB | 0 |
+| 1536 MiB | 2 | 256 MiB | yes | 691 MB | 0 |
+| 1024 MiB | 2 | 256 MiB | yes | 504 MB | 0 |
+| 1024 MiB | 2 | 128 MiB | yes | 583 MB | 0 |
+| 1024 MiB | 4 | 256 MiB | yes | 605 MB | 0 |
+
+- **The times and the typing numbers of this run do not count.** The new client shows a splash with a spinner before the sign-in page. The test took the splash for the finished window and began to type into it; the page came up while it typed. From the second run on the test looks for the blue Sign in button: 11,968 sampled points on every sign-in page of the two runs, 304 at most on every splash and empty screen (`sign_in_button_pixels`).
+- **Three Chromium options at 1 GiB are not used:** `--enable-low-end-device-mode`, `--in-process-gpu`, and `--renderer-process-limit=1 --disable-site-isolation-trials`, one restart each. Available memory was 450, 445 and 427 MB, against 487 MB for the plain restart before them. Steam held 6, 4 and 4 of its window buffers (below) in those starts and 2 in the plain one, which moves the number more than an option could.
+
+**Where the memory is** (4 GiB, sign-in page open, each process's share, both runs):
+
+| | MB |
+|---|---|
+| `steamwebhelper`, its five zygote processes | 252 to 309 |
+| `steamwebhelper`, browser process | 240 to 245 |
+| `steam` | 152 to 156 |
+| `steamwebhelper`, utility process | 32 |
+| Xorg | 42 to 45 |
+| systemd 10, openbox 9, resolved 7, python3 7, pipewire 6, wireplumber 5, networkd 4, the rest | about 70 |
+
+- **Steam is 680 to 730 MB of the 800 to 850 MB in use.** Linux and the desktop under it are about 115 MB. Taking services out of the image can win 20 MB at most; the weight is Steam's.
+
+**Second run (50051272821, commit f9e24a3): below 1 GiB, with times.** The time is from Steam's start to the sign-in page. All small rows have 2 vCPUs and a code cache of 128 MiB.
+
+| Linux, screen | First start | Restart, warm file cache | Typing 150 letters (first start, restart) | Code cache emptied (first start, restart) | Available after typing | Swap in use |
+|---|---|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs, cache 1024 MiB, 1280 × 720 | 23.4 s | 16.8 s | 18.2, 17.8 CPU-s | 1, 0 times | 3,339 MB | 0 |
+| 1024 MiB, 1280 × 720 | 52.5 s | 41.8 s | 28.1, 25.2 CPU-s | 79, 21 times | 510 MB | 232 MB |
+| 1024 MiB, 960 × 540 | 45.9 s | 36.9 s | 28.7, 23.6 CPU-s | 78, 19 times | 603 MB | 209 MB |
+| 768 MiB, 960 × 540 | 55.0 s | 53.9 s | 24.7, 24.0 CPU-s | 80, 24 times | 325 MB | 444 MB |
+| 512 MiB, 960 × 540 | 63.1 s | 66.4 s | 23.7, 24.6 CPU-s | 85, 26 times | 179 MB | 303 MB |
+
+- **The page came up and the typed text was drawn in all ten starts.** Nothing was killed for memory.
+- **1 GiB with 2 vCPUs is about twice as slow as the large row.** Three things differ between them: the RAM, the vCPUs and the code cache. Which of them costs the time is what the next run asks.
+- **768 MiB worked in this one run.** A restart there is no faster than a first start: about 770 MB of files were read from the disk again between the two (196,000 pages that Linux had dropped).
+- **512 MiB is not a size to use.** The page comes up, but Steam launches its web helper twice in every start, 11 s apart, as it does when the helper does not answer in time.
+- **A screen of 960 × 540 does not make Steam's window buffers smaller.** The files in `/dev/shm` are 26,218,496 bytes at both sizes, so they do not follow the screen. The 540p row at 1 GiB was 6.6 and 4.9 s faster than the 720p row, one start each; that is no more than two equal starts differ.
+- **What Steam swapped compresses to less than a third:** 166 MB of data in 48 MB of zram at 1 GiB, 174 in 51 at 768 MiB, 223 in 68 at 512 MiB.
+
+**Steam's window buffers and `/dev/shm`.** In the 768 MiB row Steam held 12 of the buffers: 325 MB of the 358 MB that `/dev/shm` takes there, since Linux lets it take half of the RAM. A full `/dev/shm` is what ended the web helper in run 47746336937.
+
+- Most of a buffer is zeros. In that row 444 MB of swap were in use while zram held 174 MB of data. Kernel 6.12 notes a swapped-out page of zeros in a bitmap and stores nothing, which would account for the 270 MB between them; this is inferred from the two numbers.
+- So the buffers cost little memory once they are swapped out, but they count in full against the limit of `/dev/shm`.
+- **The change (for runtime 0.1.20):** a guest of up to 1.75 GiB gets a compressed swap as large as its RAM instead of half of it (it was 484 MB of 968 in the first run), and its `/dev/shm` may take as much as its RAM (`zram-swap`).
+
+**QEMU's own memory on the host** (second run, from `/proc/<pid>/smaps`; the memory plan assumes 180 MiB and 24 MiB for each vCPU):
+
+| | Besides the guest's RAM and the code cache | The plan's number |
+|---|---|---|
+| 2 vCPUs, code cache 128 MiB, 512 to 1024 MiB of RAM | 169 to 214 MB | 228 MiB |
+| 4 vCPUs, code cache 1024 MiB, 4096 MiB of RAM | 324 to 366 MB | 276 MiB, and a margin of 384 MiB |
+
+- Its program files are 22 to 26 MB more. This is CI's QEMU, built for Linux, not the one in the app.
+
+**Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
+
 ## Logged on the iPad from build 34
 
 The questions above can only be answered on the device. `ideck.log` now records:

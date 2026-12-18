@@ -534,9 +534,11 @@ def failed_steam_steps(steps: list) -> list:
             if not s.get("ok") and (str(s.get("step")).startswith("steam-ab-") or s.get("step") == "steam-shm")]
 
 
-# The compiled form of sp.js is by far the largest entry of the code cache
-# (34 MB; the next one 4.8 MB), and it is there only if the limit let it in.
-CODE_CACHE_BIG_ENTRY = 16 << 20
+# The compiled form of Steam's main script is by far the largest entry of the
+# code cache, and it is there only if the limit let it in: 34 MB with the
+# client of 2026-12-07 (the next entry 4.8 MB), 7.1 MB with the client of
+# 2026-12-17 (the next one 1.7 MB; 84 entries where there were 24).
+CODE_CACHE_BIG_ENTRY = 4 << 20
 SHIM = Path(__file__).resolve().parent.parent / "guest/rootfs/usr/lib/ideck/steam-path/taskset"
 
 
