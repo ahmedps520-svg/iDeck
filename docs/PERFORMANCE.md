@@ -740,6 +740,23 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 - **The plan's row for a 3 GB iPhone took 60% longer than the large row in the first start and 46% in the restart** (32.4 against 20.3 s, 24.6 against 16.8 s). In the third run it was 30% and 45%.
 - **Typed text was drawn in 11 of the 14 starts.** The three without are restarts with 1 vCPU. In one the measurement itself failed (the agent's process list did not answer in 30 s). In the other two, the two restarts with an option, the keys were sent and the account field stayed empty; in those two the sign-in window had also come 30 and 60 s later than in the plain restarts. Why is not known. The app gives Linux 2 vCPUs at least.
 
+**The same rows on a slow machine (50345420879, commit b4c8603): Steam itself launches the helper again, and neither option prevents it.** This copy of the timeout test landed on the slow kind of machine (`0x41/0xd49`; 39.9 s for the large row).
+
+| Linux | vCPUs | Code cache | First start | Restarts (plain, hang timeouts off, renderer restart off, plain) | Web helper launches |
+|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 39.9 s | 31.0 s | 1, 1 |
+| 1024 MiB | 4 | 256 MiB | 65.7 s | 42.0 s | 1, 1 |
+| 768 MiB | 2 | 256 MiB | 108.3 s | 100.5, 100.4, 103.6, 108.4 s | 2 in each of the five |
+| 768 MiB | 1 | 128 MiB | 318.5 s | no window in 600 s, 185.1, 203.9, 443.4 s | 2, 1, 1, 2, 5 |
+
+- **Neither option of Steam changes it.** With 2 vCPUs the restart with `-cef-disable-hang-timeouts` had its second launch like the plain ones (the helper's command line had `--disable-hang-monitor --disable-gpu-watchdog`), and so did the one with `-cef-disable-renderer-restart`. So it is not one of Chromium's checks, and the guess about its GPU watchdog was wrong.
+- **Steam's own log says who does it.** `steamui_html.txt` has `Restart webhelper process, counter 2`, then `Shutting down webhelper process`, then the start of a new one, in every start with a second launch. Steam's programs hold the message `PushCommand: Restarting webhelper process due to IPC timeout`; the logs the test saves do not show which message goes with it.
+- **It depends on how long Steam takes to ask for its browser.** That moment is in the same log (`STARTUP SteamUI browser requested at +…ms`). In the 20 starts of both runs with one launch, Steam asked 1.8 to 21.0 s after it had launched the helper. In the 8 with more, 25.1 s or more after. With 2 vCPUs the new helper is launched in the same half second as the request.
+- **With 1 vCPU it can repeat, and a start can fail.** One start launched the helper five times, 21 to 32 s apart, before Steam asked for its browser at all, and drew its window after 443 s. Another stayed on Steam's loading picture for the 600 s the test waits: there Chromium's log has `Network service crashed, restarting service`, and the page never finished loading.
+- **No option for that time** is among the 270 option names in Steam's programs. What is left is the order of the two: Steam's own start and the helper's compete for the vCPUs in those seconds. The run after this one puts the helper ahead of Steam, then behind it, on a machine slowed on purpose.
+- **What iDeck did to a starting helper:** its agent puts every web helper at the lowest priority (nice 19) while the app shows its own screens, which is the state from the moment Linux is ready until the Linux screen is opened. So a Steam that started behind the app's screens had its helper held back from its first seconds. From runtime 0.1.20 a helper keeps the normal priority for its first two minutes in every state. With enough free vCPUs the priority changes nothing; what it did with 2 to 4 busy ones is not measured.
+- **The plan's row for a 3 GB iPhone took 65% longer than the large row in the first start and 35% in the restart.** Over the three runs with that row: 30, 60 and 65% in the first start, 45, 46 and 35% in the restart.
+
 **Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
 
 ## Logged on the iPad from build 34

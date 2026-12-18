@@ -1261,6 +1261,34 @@ ones have four restarts each: plain, `-cef-disable-hang-timeouts`,
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: the same rows on a slow machine (run 50345420879)
+
+Commit b4c8603, version 0.1.20 not published. The rows of run 50345146544;
+the machine was the slow kind (`0x41/0xd49`, 4 processors).
+
+| Linux | vCPUs | Code cache | First start | Restarts | Typed text drawn | Web helper launches |
+|---|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 39.9 s | 31.0 s | yes, yes | 1, 1 |
+| 1024 MiB | 4 | 256 MiB | 65.7 s | 42.0 s | yes, yes | 1, 1 |
+| 768 MiB | 2 | 256 MiB | 108.3 s | 100.5, 100.4, 103.6, 108.4 s | yes in all five | 2 in each |
+| 768 MiB | 1 | 128 MiB | 318.5 s | no window, 185.1, 203.9, 443.4 s | no, -, no, not measured, yes | 2, 1, 1, 2, 5 |
+
+- **Failed: one start.** With 1 vCPU the plain restart after the first
+  start stayed on Steam's loading picture for the 600 s the test waits
+  (step `steam-ab-768-1cpu-warm`). The app never gives Linux fewer than 2
+  vCPUs. `provision` is marked failed as in every run.
+- Neither `-cef-disable-hang-timeouts` nor `-cef-disable-renderer-restart`
+  prevented the second launch with 2 vCPUs. Steam's log names its own
+  restart of the helper (PERFORMANCE.md, "The same rows on a slow machine").
+- With 1 vCPU the typed text was missing after the first start too, where
+  no option was set, so it is not the options that lose it (run
+  50345146544 had it only in the two restarts with one).
+- Nothing was killed for memory.
+- First run with the list of messages Steam's programs can log about the
+  web helper (`steam-helper-messages.txt`, 100 lines).
+
+Not verified: anything on an iPhone or iPad.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:
@@ -1270,6 +1298,7 @@ Later builds, none of them published or run on a device:
 | 50041444782 | 0366f26 | IPA built. The app's binary needs iOS 16.0, its 37 libraries 15.0 (read from the Mach-O load commands) |
 | 50042823782 | 0529809 | IPA built, with the memory plan for 3 and 4 GB devices |
 | 50051536594 | 82ffe86 | IPA built, with the memory watchdog that scales with the app's limit |
+| 50360903877 | 8601418 | IPA built, with the code cache step of 384 MiB in the memory plan |
 
 The first attempts:
 
