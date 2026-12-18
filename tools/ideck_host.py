@@ -652,6 +652,19 @@ def option_words(binary: bytes) -> set:
     return {w.decode("ascii") for w in re.findall(rb"(?<=\x00)-[a-z][a-z0-9_-]{2,48}(?=\x00)", binary)}
 
 
+# Steam launches its web helper again when the first one is slow (boot tests
+# 50325188957 and 50327268631). What it waits for, and how long, is in no
+# document; the messages its programs can log about the helper are a start.
+HELPER_WORDS = (b"webhelper", b"web helper", b"createbrowser", b"sharedjscontext", b"steamui browser")
+
+
+def helper_messages(binary: bytes) -> set:
+    """The readable strings of a program that name Steam's web helper or the
+    browser Steam asks it for: log messages, settings, format strings."""
+    return {s.decode("ascii") for s in re.findall(rb"[\x20-\x7e]{8,240}", binary)
+            if any(w in s.lower() for w in HELPER_WORDS)}
+
+
 def trace_switches(name: str, categories: str, seconds: int, ring: bool, more: str = "") -> str:
     """Switches that make steamwebhelper trace itself from its start for
     `seconds` and write the result as JSON; without categories, `more` alone."""
@@ -1667,17 +1680,24 @@ def main() -> int:
             # The launch options this client knows. What is written elsewhere
             # about Steam's options may be about another version or platform.
             known: dict = {}
+            messages: dict = {}
             for rel, size in list_guest_tree([data, system], STEAM_ROOT, depth=1):
                 if (rel.rsplit("/", 1)[-1] in STEAM_OPTION_FILES and 0 < size <= STEAM_BINARY_MAX
                         and re.fullmatch(r"[A-Za-z0-9._/-]+", rel)):
                     raw = run / "steam-binary"
                     if dump_guest_file([data, system], f"{STEAM_ROOT}/{rel}", raw):
-                        for word in option_words(raw.read_bytes()):
+                        binary = raw.read_bytes()
+                        for word in option_words(binary):
                             known.setdefault(word, []).append(rel)
+                        for text in helper_messages(binary):
+                            messages.setdefault(text, []).append(rel)
                     raw.unlink(missing_ok=True)
             (a.report / "steam-options.txt").write_text(
                 "".join(f"{word}  {' '.join(sorted(known[word]))}\n" for word in sorted(known)))
-            log("steam-options", {"options": len(known), "cef": sorted(w for w in known if w.startswith("-cef-"))})
+            (a.report / "steam-helper-messages.txt").write_text(
+                "".join(f"{text}  [{' '.join(sorted(messages[text]))}]\n" for text in sorted(messages)))
+            log("steam-options", {"options": len(known), "cef": sorted(w for w in known if w.startswith("-cef-")),
+                                  "helper_messages": len(messages)})
 
         # Kernel parameters or engine options against whole Steam starts: the
         # same disks booted once per entry of BOOT_AB. Each boot is what the

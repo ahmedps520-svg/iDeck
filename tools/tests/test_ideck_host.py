@@ -390,6 +390,13 @@ class BootAb(unittest.TestCase):
         self.assertEqual(h.option_words(binary), {"-cef-disable-breakpad", "-silent", "-no_cef-sandbox"})
         self.assertEqual(h.option_words(b""), set())
 
+    def test_messages_about_the_web_helper(self):
+        binary = (b"\x00Started webhelper process %d\x00short\x00unrelated text of some length\x00"
+                  b"\x01RetryCreateBrowser: %s\x00Web Helper\x00")
+        self.assertEqual(h.helper_messages(binary),
+                         {"Started webhelper process %d", "RetryCreateBrowser: %s", "Web Helper"})
+        self.assertEqual(h.helper_messages(b""), set())
+
     def test_steam_steps_that_fail_a_boot_test(self):
         # Run 47746336937: three starts without a window, reported as passed.
         steps = [{"step": "provision", "ok": False}, {"step": "steam-ab-light-base", "ok": True},
