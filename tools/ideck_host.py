@@ -927,17 +927,22 @@ def boot_argv(argv: list, row: Boot) -> list:
 # 10 minutes.
 # The limit has a switch, --ipc-connection-timeout=<seconds>, which the
 # browser passes on to its children (browser_child_process_host_impl.cc,
-# render_process_host_impl.cc). Now: 300 s against none, twice each in turn.
+# render_process_host_impl.cc). Runs 50384657816 and 50384681507 gave the
+# helper 300 s against none, twice each in turn (webhelper_args). The switch
+# was in the helper's command line and no child gave up with it (0 of 4
+# starts with 768 MiB, against 5 of 6 without), and Steam still launched a
+# second helper in 3 of those 4, 26 to 32 s after the first, as it did in
+# all 6 without. So the limit is not what makes Steam replace its helper:
+# Steam does that by itself when the helper's start takes that long. The
+# times were the same with and without. The switch is not a default.
 # helper_children in each start's result is cef_helper_starts() of its log.
 BEHIND = ("behind", {"behind_app": True})
 WARM = (("warm", {}), BEHIND)
-IPC_WAIT = {"webhelper_args": "--ipc-connection-timeout=300"}
-IPC_WAIT_AB = (("warm", {}), ("ipcwait", IPC_WAIT), ("warm-again", {}), ("ipcwait-again", IPC_WAIT))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=IPC_WAIT_AB),
+    Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=WARM),
     # The plan's row for a 3 GB iPhone, its 4 vCPUs on 2 processors.
-    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2, restarts=IPC_WAIT_AB),
+    Boot("1024-slow", memory=1024, cpus=4, tb_mb=256, host_cpus=2, restarts=WARM),
 ]
 # A machine on which the first row's start takes this long is slow as it is
 # (the two kinds seen so far need 20 and 40 s): its rows run on all of its

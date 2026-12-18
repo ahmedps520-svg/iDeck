@@ -1378,6 +1378,40 @@ and sampled 20 s of idle, while the test watched the screen.
 Not verified: the benchmark on an iPhone or iPad, and with a signed-in
 Steam.
 
+### CI, 2026-12-18: a longer connection wait for the web helper's children (runs 50384657816 and 50384681507)
+
+Commit 558f7af, version 0.1.20 not published, both on the slow kind of
+machine (`0x41/0xd49`), so the small rows ran on all four processors.
+Restarts in turn: plain, `--ipc-connection-timeout=300` for the web helper,
+plain, the switch again. Steam's start to the sign-in page, launches of the
+web helper in brackets.
+
+| Linux | Run | First start | Plain | 300 s | Plain again | 300 s again |
+|---|---|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs | 50384657816 | 39.4 s (1) | 32.7 s (1) | | | |
+| 4096 MiB, 4 vCPUs | 50384681507 | 38.7 s (1) | 31.1 s (1) | | | |
+| 768 MiB, 2 vCPUs | 50384657816 | 138.5 s (3) | 97.2 s (2) | 100.3 s (2) | 98.8 s (2) | 97.2 s (2) |
+| 768 MiB, 2 vCPUs | 50384681507 | 111.4 s (2) | 95.7 s (2) | 89.4 s (1) | 100.3 s (2) | 100.4 s (2) |
+| 1024 MiB, 4 vCPUs | 50384657816 | 54.8 s (1) | 51.6 s (1) | 45.2 s (1) | 46.8 s (1) | 53.1 s (1) |
+| 1024 MiB, 4 vCPUs | 50384681507 | 54.7 s (1) | 53.1 s (1) | 49.8 s (1) | 53.1 s (1) | 49.8 s (1) |
+
+- **The switch reached the helper** (it is in the browser process's command
+  line in all 8 starts with it) **and no child gave up with it**: 0 of the
+  4 starts with 768 MiB, against 5 of the 6 without (19.2 to 22.9 s after
+  the helper's start).
+- **Steam still launched a second helper** in 3 of those 4 starts, 26 to 32 s
+  after the first; without the switch in all 6. The times are the same.
+- With 1024 MiB no start had a give-up or a second launch.
+- The large row's start behind the app's screens: 34.4 s in both runs.
+- Every start showed its window and drew the typed text. `provision` is
+  marked failed, as in every run.
+
+Result: the switch is not made a default
+([PERFORMANCE](PERFORMANCE.md), "Who goes first").
+
+Not verified: anything on an iPhone or iPad, and whether the switch
+prevents a start without a window (none occurred here).
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:
