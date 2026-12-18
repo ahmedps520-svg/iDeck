@@ -56,6 +56,8 @@ FsUsage fs_usage(const char* path);
 std::vector<int> find_processes(const std::string& needle);
 
 std::string read_text(const std::string& path, size_t max = 1 << 20);
+// The last `max` bytes of a file, from the first whole line in them.
+std::string read_tail(const std::string& path, size_t max);
 // Parses an os-release file into {"ID":..,"VERSION_ID":..,"PRETTY_NAME":..}.
 ideck::Json parse_os_release(const std::string& text);
 // Feature flags from /proc/cpuinfo "Features" line.

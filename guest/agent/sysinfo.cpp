@@ -71,6 +71,25 @@ std::string read_text(const std::string& path, size_t max) {
     return out;
 }
 
+std::string read_tail(const std::string& path, size_t max) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return {};
+    std::string out;
+    if (std::fseek(f, 0, SEEK_END) == 0) {
+        const long size = std::ftell(f);
+        const long from = size > static_cast<long>(max) ? size - static_cast<long>(max) : 0;
+        if (size > 0 && std::fseek(f, from, SEEK_SET) == 0) {
+            out.resize(static_cast<size_t>(size - from));
+            out.resize(std::fread(out.data(), 1, out.size(), f));
+            // Begin with a whole line when the start was cut off.
+            const size_t line = from > 0 ? out.find('\n') : std::string::npos;
+            if (line != std::string::npos) out.erase(0, line + 1);
+        }
+    }
+    std::fclose(f);
+    return out;
+}
+
 std::vector<CpuTimes> read_cpu_times() {
     std::vector<CpuTimes> out;
     std::istringstream in(read_text("/proc/stat"));
@@ -152,11 +171,20 @@ Json memory_detail() {
                               "SReclaimable", "SUnreclaim", "KernelStack", "PageTables", "SwapTotal", "SwapFree"}));
     r.set("vmstat", pick(parse_counters(read_text("/proc/vmstat")),
                          {"pswpin", "pswpout", "pgmajfault", "workingset_refault_anon", "workingset_refault_file",
-                          "pgscan_direct", "pgsteal_direct", "pgscan_kswapd", "pgsteal_kswapd", "oom_kill"}));
+                          "pgscan_direct", "pgsteal_direct", "pgscan_kswapd", "pgsteal_kswapd", "oom_kill",
+                          // Programs that had to free memory themselves before they got any.
+                          "allocstall_dma", "allocstall_dma32", "allocstall_normal", "allocstall_movable"}));
     // What Linux was told to prefer: 0 never swaps before the file cache is
     // gone, 100 treats both alike, up to 200 swaps first.
     const std::string swappiness = trimmed(read_text("/proc/sys/vm/swappiness", 16));
     if (!swappiness.empty()) r.set("swappiness", static_cast<uint64_t>(std::strtoull(swappiness.c_str(), nullptr, 10)));
+    // How early the kernel starts to free memory in the background, in
+    // 1/10,000 of RAM between its marks (10 by default).
+    const std::string marks = trimmed(read_text("/proc/sys/vm/watermark_scale_factor", 16));
+    if (!marks.empty()) r.set("watermark_scale_factor", static_cast<uint64_t>(std::strtoull(marks.c_str(), nullptr, 10)));
+    // The multi-generation LRU, where the kernel has it: "0x0007" is all of it.
+    const std::string lru_gen = trimmed(read_text("/sys/kernel/mm/lru_gen/enabled", 16));
+    if (!lru_gen.empty()) r.set("lru_gen", lru_gen);
     // orig_data_size compr_data_size mem_used_total mem_limit mem_used_max ...
     std::istringstream zram(read_text("/sys/block/zram0/mm_stat"));
     uint64_t orig = 0, compressed = 0, used = 0;

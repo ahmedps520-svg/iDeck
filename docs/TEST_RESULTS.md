@@ -1193,12 +1193,39 @@ page.
 - This machine was slower than the one of run 50051272821 (41.3 s against
   23.4 s for the first row, for the same work in the guest), so the two
   tables do not compare.
-- Nothing was killed for memory. The web helper was launched once in every
-  restart but that of the 1 GiB, 2 vCPU, 128 MiB row, where it was launched
-  twice.
+- Nothing was killed for memory. The web helper was launched twice in the
+  first starts of both 1 GiB rows with 2 vCPUs and in the restart of the one
+  with 128 MiB; once in every other start.
 - The steps `provision` and `steam-htmlcache` are marked failed as in the
   runs above; the second is fixed from commit b3a319a on.
 - What follows from it is in PERFORMANCE.md, "Steam in a small Linux".
+
+Not verified: anything on an iPhone or iPad.
+
+### CI, 2026-12-18: swappiness 100 against 180 (run 50327268631)
+
+Commit 41713d0, version 0.1.20 not published. 2 vCPUs and a code cache of
+256 MiB in the small rows; each row is a boot with a first start of Steam
+and a restart.
+
+| Linux | swappiness | First start | Restart | Typed text drawn | Web helper launches (first start, restart) |
+|---|---|---|---|---|---|
+| 4096 MiB, 4 vCPUs, cache 1024 MiB | 0 (no swap) | 45.2 s | 35.8 s | yes, yes | 1, 1 |
+| 1024 MiB | 100 | 102.9 s | 75.1 s | yes, yes | 1, 1 |
+| 1024 MiB | 180 | 75.3 s | 75.0 s | yes, yes | 1, 1 |
+| 1024 MiB | 100 | 72.7 s | 90.9 s | yes, yes | 1, 2 |
+| 768 MiB | 100 | 105.5 s | 101.8 s | yes, yes | 2, 2 |
+| 768 MiB | 180 | 104.0 s | 98.8 s | yes, yes | 2, 2 |
+| 768 MiB | 100 | 102.5 s | 108.2 s | yes, yes | 2, 2 |
+
+- No gain from 180; the image keeps 100. Nothing was killed for memory.
+- Only `provision` is marked failed in the report, as in every run.
+- The first image with a `/dev/shm` as large as the RAM of a small guest
+  (968 and 717 MB in these rows) and with the agent's `swappiness` field.
+- The second launch of the web helper in the slow starts is an open
+  question (PERFORMANCE.md, "Swap test").
+- `ci.yml` passed for 41713d0 after its macOS job, which had found no
+  machine, was run again.
 
 Not verified: anything on an iPhone or iPad.
 

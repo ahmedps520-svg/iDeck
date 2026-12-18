@@ -356,6 +356,24 @@ Reply execute_slow(const Job& job) {
         }
         return rep;
     }
+    if (job.op == "steam.logs") {
+        // The ends of the logs Steam keeps about its web helper and its UI.
+        // Why a start was slow, or why Steam launched the helper again, is
+        // in these and not in the journal. Not the connection and console
+        // logs, which name the account once someone has signed in.
+        static const char* names[] = {"webhelper.txt", "steamui_html.txt", "cef_log.txt", "steamwebhelper.log",
+                                      "steamui_system.txt", "bootstrap_log.txt"};
+        int64_t bytes = a["bytes"].as_int(32 << 10);
+        if (bytes < 1024 || bytes > (256 << 10)) bytes = 32 << 10;
+        Json files = Json::object();
+        for (const char* name : names) {
+            std::string text = agent::read_tail(std::string("/home/deck/.local/share/Steam/logs/") + name,
+                                                static_cast<size_t>(bytes));
+            if (!text.empty()) files.set(name, std::move(text));
+        }
+        rep.result.set("files", std::move(files));
+        return rep;
+    }
     if (job.op == "steam.webhelpers") {
         // Steam's Chromium processes: role and graphics libraries (which
         // GL/Vulkan driver the UI really uses).

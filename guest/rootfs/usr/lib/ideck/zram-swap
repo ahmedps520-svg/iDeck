@@ -32,14 +32,9 @@ fi
 if [ "$size_kb" = "$mem_kb" ]; then
     mount -o remount,size=${mem_kb}k /dev/shm || echo "zram-swap: /dev/shm keeps its size" >&2
 fi
-# Swap to zram before dropping file cache; one page at a time (no readahead).
-# This runs after systemd-sysctl, whose file says 0 for guests without swap.
-# ideck.swappiness=N on the kernel command line is for the boot test's rows.
-swappiness=100
-for word in $(cat /proc/cmdline); do
-    case $word in ideck.swappiness=*) swappiness=${word#*=} ;; esac
-done
-case $swappiness in '' | *[!0-9]*) swappiness=100 ;; esac
-[ "$swappiness" -le 200 ] || swappiness=100
-sysctl -q vm.swappiness="$swappiness" vm.page-cluster=0
-echo "zram-swap: $((size_kb / 1024)) MiB lz4 swap on /dev/zram0, swappiness $swappiness"
+# Swapping to zram and dropping file cache count alike (100); one page at a
+# time (no readahead). This runs after systemd-sysctl, whose file says 0 for
+# guests without swap. 180, which swaps first, started Steam no faster at
+# 1 GiB or 768 MiB (boot test 50327268631).
+sysctl -q vm.swappiness=100 vm.page-cluster=0
+echo "zram-swap: $((size_kb / 1024)) MiB lz4 swap on /dev/zram0, swappiness 100"

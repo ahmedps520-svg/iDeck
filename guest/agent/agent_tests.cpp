@@ -4,7 +4,24 @@
 #include "steam_ui.hpp"
 #include "sysinfo.hpp"
 
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
 using namespace agent;
+
+TEST("agent: the end of a log file") {
+    const std::string path = (std::filesystem::temp_directory_path() / "ideck-read-tail-test.txt").string();
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "first line\nsecond line\nthird\n";
+    }
+    CHECK_EQ(read_tail(path, 1000), std::string("first line\nsecond line\nthird\n"));
+    // The last 10 bytes begin inside "second line": whole lines only.
+    CHECK_EQ(read_tail(path, 10), std::string("third\n"));
+    CHECK_EQ(read_tail(path + ".missing", 10), std::string());
+    std::remove(path.c_str());
+}
 
 TEST("agent: meminfo parsing") {
     MemInfo m = parse_meminfo(

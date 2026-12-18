@@ -794,21 +794,32 @@ def boot_argv(argv: list, row: Boot) -> list:
 # with 4 GiB, 4 vCPUs and a cache of 1 GiB, and QEMU emptied its cache 79
 # times against once. Steam's window buffers in /dev/shm are 2560 x 2560
 # pixels at 960 x 540 as at 1280 x 720.
-# Run 50325188957 asks which of the three costs the time (RAM, vCPUs, cache).
-# Now: a small guest swaps to compressed memory. Linux is told to treat
-# swapping and dropping cached files alike (swappiness 100); at 768 MiB a
-# restart of Steam read 770 MB of files again. 180 swaps first. Each size:
-# plain, 180, plain again, so that the spread of two equal boots is known.
+# Run 50325188957, one of the three at a time, on a machine that needed 41 s
+# for the row the run before had in 23 s: 2 vCPUs instead of 4 cost 45 to 75%
+# of the start, 1 GiB instead of 4 GiB 65%, a cache of 128 MiB instead of 256
+# 13 to 16%. The plan's row for a 3 GB iPhone (1 GiB, 4 vCPUs, 256 MiB) took
+# 53.7 s against 41.3 s for the large one.
+# Run 50327268631, swappiness 100 against 180 with 2 vCPUs and 256 MiB: no
+# gain (first starts of 102.9 and 72.7 s with 100, 75.3 s with 180, at 1 GiB;
+# 105.5 and 102.5 against 104.0 s at 768 MiB). Two equal boots differ by up
+# to 30 s there: Steam held 12 of its window buffers in one and 6 in the
+# other.
+# In the slow starts of those two runs (every one at 768 MiB, two restarts
+# at 1 GiB with 2 vCPUs) Steam launched its web helper a second time, 26 to
+# 28 s after the first launch, mostly after a crash dump of that moment. A
+# time that fixed is a timer. Now: whether one of two options of Steam turns
+# it off, one restart each between two plain ones: -cef-disable-hang-timeouts
+# (Chromium's own checks for a hung process) and -cef-disable-renderer-restart.
+# With 1 vCPU as well, so that a fast machine shows it too, and with Steam's
+# own logs of each start (save_steam_logs), which say what it waited for.
 WARM = (("warm", {}),)
-SWAP_180 = ("ideck.swappiness=180",)
+HANG_AB = (("warm", {}), ("nohang", {"steam_args": "-cef-disable-hang-timeouts"}),
+           ("norestart", {"steam_args": "-cef-disable-renderer-restart"}), ("warm-again", {}))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("1024", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("1024-swap180", SWAP_180, memory=1024, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("1024-again", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("768", memory=768, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("768-swap180", SWAP_180, memory=768, cpus=2, tb_mb=256, restarts=WARM),
-    Boot("768-again", memory=768, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("1024", memory=1024, cpus=4, tb_mb=256, restarts=WARM),
+    Boot("768", memory=768, cpus=2, tb_mb=256, restarts=HANG_AB),
+    Boot("768-1cpu", memory=768, cpus=1, tb_mb=128, restarts=HANG_AB),
 ]
 
 
@@ -1247,6 +1258,20 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001
                 return {"error": str(e)}
 
+        def save_steam_logs(label: str) -> list:
+            """Saves the ends of Steam's own logs about its web helper as
+            steamlog-<label>-<name> (agent request "steam.logs") and returns
+            their names. A boot row runs on a copy of the disks that is
+            thrown away, so its logs are in no image afterwards."""
+            try:
+                files = agent.request("steam.logs", {"bytes": 48 << 10}, timeout=60).get("files") or {}
+            except Exception:  # noqa: BLE001
+                return []
+            for name, text in files.items():
+                if re.fullmatch(r"[A-Za-z0-9._-]+", name):
+                    (a.report / f"steamlog-{label}-{name}").write_text(text, encoding="utf-8", errors="replace")
+            return sorted(files)
+
         def host_memory() -> dict:
             """QEMU's resident memory on the host (qemu_memory)."""
             try:
@@ -1353,6 +1378,7 @@ def main() -> int:
                 res.update(steam_start_marks(tail.get("output", "")))
             except Exception:  # noqa: BLE001
                 pass
+            save_steam_logs(label)
             log(f"steam-ab-{label}", res, ok=res.get("window_s") is not None)
             return res
 
@@ -1689,6 +1715,10 @@ def main() -> int:
                 # second of t_start.
                 starts = steam_service_starts(tail.get("output", ""))
                 res["steam_starts"] = starts
+                # The first start's launches of the web helper, as a restart
+                # has them.
+                res.update({k: v for k, v in steam_start_marks(tail.get("output", "")).items() if k != "launcher_s"})
+                save_steam_logs(f"boot-{label}")
                 if window_at and starts:
                     res["steam_to_window_s"] = round(res["window_s"] - starts[0], 1)
                 if window_at:
@@ -1703,6 +1733,14 @@ def main() -> int:
                 for name, options in row.restarts:
                     options = {"webhelper_args": "", "steam_args": "", **options}
                     r = restart_timing(f"{label}-{name}", options, limit_s=600)
+                    if options["steam_args"] or options["webhelper_args"]:
+                        # Whether the row's options reached the web helper.
+                        try:
+                            helpers = agent.request("steam.webhelpers", timeout=60).get("processes") or []
+                            r["browser_switches"] = next((p.get("switches") for p in helpers
+                                                          if p.get("type") == "browser"), None)
+                        except Exception as e:  # noqa: BLE001
+                            r["webhelpers_error"] = str(e)
                     if r.get("window_s") is not None:
                         r["typing"] = typing_cost(f"{label}-{name}")
                     res.setdefault("restarts", {})[name] = r

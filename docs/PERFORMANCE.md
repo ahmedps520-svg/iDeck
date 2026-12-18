@@ -703,12 +703,28 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 
 - **Times compare within one run only.** This run's machine needed 41.3 s for the row that took 23.4 s in the second run, for the same work (2,915 against 2,809 million jumps). From the next run on the report names the machine's processors (`host_cpu`).
 - **The page came up and the typed text was drawn in all 16 starts.** Nothing was killed for memory. `/dev/shm` could take 968 MB in the 1 GiB rows, all of their RAM, as the change above intends.
-- **The vCPUs cost the most.** With 2 instead of 4 the first start took 45% longer at 4 GiB (59.8 against 41.3 s) and 70 to 75% longer at 1 GiB. All cores of the CI machine are alike; an iPhone X has 2 fast and 4 slow ones, so this does not say what 4 vCPUs do there.
-- **Then the RAM.** With 2 vCPUs and a cache of 128 MiB, 1 GiB took 65% longer than 4 GiB (108.0 against 65.3 s), and the guest ran 51% more code. That is Linux making room: 196 MB went to the compressed swap, and it read 92,000 pages of files a second time in the first start and 245,000 more in the restart.
-- **Then the code cache.** At 1 GiB, 256 MiB instead of 128 made the first start 13% (4 vCPUs) and 16% (2 vCPUs) shorter, and the restart 14% and 38%. At 4 GiB, 384 MiB was within 6% of 1024 MiB (43.7 against 41.3 s; the restarts were equal). The memory plan now has 384 MiB as a step between 256 and 512 (`kTbCacheSteps`).
+- **A second launch of the web helper is in four of these starts.** Both 1 GiB rows with 2 vCPUs launched Steam's web helper twice in their first start, and the one with 128 MiB in its restart as well, there 5.1 and 32.7 s after Steam's start. No row with 4 vCPUs or with 4 GiB did. A second launch adds about 27 s, so the 1 GiB rows with 2 vCPUs show more than the cost of their settings (see the swap test below).
+- **The vCPUs cost the most.** With 2 instead of 4 the first start took 45% longer at 4 GiB (59.8 against 41.3 s), where no start had a second launch. At 1 GiB it was 70 to 75% longer with the second launch in it. All cores of the CI machine are alike; an iPhone X has 2 fast and 4 slow ones, so this does not say what 4 vCPUs do there.
+- **Then the RAM.** With 2 vCPUs and a cache of 128 MiB, 1 GiB took 65% longer than 4 GiB (108.0 against 65.3 s) and the guest ran 51% more code; part of both is the second launch. The rest is Linux making room: 196 MB went to the compressed swap, and it read 92,000 pages of files a second time in the first start and 245,000 more in the restart. With 4 vCPUs there is no pair of rows that differs in RAM alone.
+- **Then the code cache.** At 1 GiB with 4 vCPUs, 256 MiB instead of 128 made the first start 13% shorter and the restart 14%. At 4 GiB, 384 MiB was within 6% of 1024 MiB (43.7 against 41.3 s; the restarts were equal). The memory plan now has 384 MiB as a step between 256 and 512 (`kTbCacheSteps`).
 - **The plan for a 3 GB iPhone is the last row:** 1 GiB, 4 vCPUs in Balanced, 256 MiB of cache with an app limit of 1,400 MiB (assumed). It took 30% longer than the large row to the sign-in page and 45% longer in the restart. The "twice as slow" of the second run was the row with 2 vCPUs and 128 MiB.
-- **The slowest row launched Steam's web helper twice in its restart,** 5.1 and 32.7 s after Steam's start, as the 512 MiB rows of the second run did. The second launch came with the slowest starts of both runs, not with one size of RAM.
 - **QEMU's memory grows with the vCPUs and with the cache.** Two more vCPUs cost 55 to 98 MB (27 to 49 each, the plan assumes 24); 1024 MiB of cache instead of 384 cost 74 MB. With 4 vCPUs and 256 MiB it was 273 to 284 MB against the plan's 276. The plan's numbers stay: the difference is far inside its margin, and this is not the app's QEMU.
+
+**Swap test (50327268631, commit 41713d0): swapping more eagerly gains nothing.** Linux is told how to weigh swapping against dropping cached files (`vm.swappiness`): 100 counts them alike, 180 swaps first. All rows have 2 vCPUs and a code cache of 256 MiB; the agent reported the value in use in every row.
+
+| Linux | swappiness | First start | Restart | Steam's window buffers | Web helper launches in the restart |
+|---|---|---|---|---|---|
+| 1024 MiB | 100 | 102.9 s | 75.1 s | 12, 6 | 1 |
+| 1024 MiB | 180 | 75.3 s | 75.0 s | 6, 12 | 1 |
+| 1024 MiB | 100 again | 72.7 s | 90.9 s | 6, 2 | 2 |
+| 768 MiB | 100 | 105.5 s | 101.8 s | 2, 4 | 2 |
+| 768 MiB | 180 | 104.0 s | 98.8 s | 4, 2 | 2 |
+| 768 MiB | 100 again | 102.5 s | 108.2 s | 2, 4 | 2 |
+
+- **180 is inside the spread of two equal boots,** which is as much as 30 s at 1 GiB (102.9 and 72.7 s). The image keeps 100, and the kernel word the rows used is gone.
+- **What makes two equal boots differ is not known.** The slow first start held 12 of Steam's window buffers, 625 MB of `/dev/shm` in a guest of 968 MB, with 649 MB in swap, and the fast one held 6. But the restart that held 12 was as fast as the one with 6.
+- **The web helper is launched twice in the slow starts:** in every restart at 768 MiB, in the three first starts there (their journals have two launches each), and in one restart at 1 GiB. With the third run that is all six starts with 2 vCPUs at 768 MiB, four of the ten at 1 GiB, and none with 4 vCPUs. The second launch comes 26 to 28 s after the first in all five restarts of the two runs, and in four of them Steam uploaded a crash dump of that moment (`crash_…_28.dmp`). This is not the full `/dev/shm` of run 47746336937 (there 10 s apart; here `/dev/shm` held 75 to 125 MB after those starts, of the 717 to 968 MB it may take). A time that fixed looks like a timer; the next run asks whether it is one of Chromium's checks for a hung process.
+- `/dev/shm` could take all of the RAM in the small rows, and the step `steam-htmlcache` passes again with the new client.
 
 **Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
 
