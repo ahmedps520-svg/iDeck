@@ -861,9 +861,14 @@ def boot_argv(argv: list, row: Boot) -> list:
 # behind it, which is what the app's "away" did to it until runtime 0.1.19.
 # What the agent's daemon says when the window is seen (ui_at_window) shows
 # the value in force.
-WARM = (("warm", {}),)
+# "behind": a start with the app on its own screens, which is how a device
+# starts Steam until the Linux screen is opened, and what no row has done so
+# far (the agent's state was "visible" in every start). The screen opens
+# after as long as the row's plain restart took (behind_the_app).
+BEHIND = ("behind", {"behind_app": True})
+WARM = (("warm", {}), BEHIND)
 START_NICE_AB = (("warm", {}), ("helperfirst", {"webhelper_start_nice": -10}),
-                 ("helperlast", {"webhelper_start_nice": 19}), ("warm-again", {}))
+                 ("helperlast", {"webhelper_start_nice": 19}), BEHIND, ("warm-again", {}))
 BOOT_AB = [
     Boot("4096", restarts=WARM),
     Boot("768-slow", memory=768, cpus=2, tb_mb=256, host_cpus=1, restarts=START_NICE_AB),
@@ -874,6 +879,9 @@ BOOT_AB = [
 # (the two kinds seen so far need 20 and 40 s): its rows run on all of its
 # processors, whatever their host_cpus says.
 SLOW_MACHINE_S = 30
+# How long the agent counts a web helper as starting (steam_ui.hpp,
+# kWebhelperStartSeconds).
+WEBHELPER_START_S = 120
 
 
 # Typed into the account-name field of Steam's sign-in window to measure
@@ -1356,13 +1364,39 @@ def main() -> int:
         # ~4 KB as PNG, the sign-in window ~34 KB), then sample processes and
         # CPU. --steam-pin-ab: Steam's own CPU pinning of steamwebhelper (2-6)
         # kept versus iDeck's override.
+        def behind_the_app(t_start: float, away_s: float) -> dict:
+            """The first away_s of a start with the app on its own screens
+            ("away"), as on a device until the Linux screen is opened; then
+            that screen ("visible"). Returns what the agent's daemon said
+            about the web helper meanwhile: its first look with a helper, its
+            last, and every nice value a starting helper had (steam_ui.hpp:
+            kWebhelperStartNice alone)."""
+            seen: dict = {"away_s": away_s, "start_nice_seen": []}
+            try:
+                while time.time() - t_start < away_s:
+                    d = agent.request("steam.ui", {}, timeout=30).get("daemon") or {}
+                    d["at_s"] = round(time.time() - t_start, 1)
+                    if d.get("webhelpers"):
+                        seen.setdefault("first_helper", d)
+                        if 0 <= d.get("webhelper_age_s", -1) < WEBHELPER_START_S \
+                                and d.get("webhelper_nice") not in seen["start_nice_seen"]:
+                            seen["start_nice_seen"].append(d.get("webhelper_nice"))
+                    seen["last"] = d
+                    agent.wait_event("__none__", 3)
+            finally:
+                agent.request("steam.ui", {"state": "visible"}, timeout=30)
+            seen["visible_at_s"] = round(time.time() - t_start, 1)
+            return seen
+
         def restart_timing(label: str, options: dict, cold: bool = False, profile: bool = False,
-                           limit_s: float = 900) -> dict:
+                           limit_s: float = 900, away_s: float = 0) -> dict:
             """Stops Steam, starts it with these options and times its window
             from the start request, for at most limit_s. cold: Linux's file
             cache is emptied in between, so Steam is read from the disk
             again; only the start is measured then. profile: QEMU is sampled
-            on the host during the start (--perf)."""
+            on the host during the start (--perf). away_s: the app is on its
+            own screens for that long from the start request
+            (behind_the_app); the window is looked for after that."""
             res: dict = dict(options)
             try:
                 agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui,
@@ -1389,10 +1423,18 @@ def main() -> int:
                 io_before = disk_io()
                 jit_before = jit_counters()
                 perf_job = perf_start(f"start-{label}", 40) if profile else None
+                if away_s:
+                    agent.request("steam.ui", {"state": "away"}, timeout=30)
                 t_start = time.time()
                 agent.request("steam.start", timeout=120)
                 res["started_at"] = t_start
+                if away_s:
+                    res["away"] = behind_the_app(t_start, away_s)
                 first_at, window_at = wait_for_window(label, t_start, limit_s) if blank else (None, None)
+                if away_s and window_at:
+                    # From the Linux screen's opening to Steam's page on it.
+                    res["away"]["window_after_visible_s"] = round(
+                        window_at - t_start - res["away"]["visible_at_s"], 1)
                 # The web helper's nice value and age at this moment
                 # (steam_ui.hpp: one that is starting has its own value).
                 try:
@@ -1798,7 +1840,16 @@ def main() -> int:
                     res["host_mem"] = host_memory()
                 for name, options in row.restarts:
                     options = {"webhelper_args": "", "steam_args": "", **options}
-                    r = restart_timing(f"{label}-{name}", options, limit_s=600)
+                    away_s = 0
+                    if options.pop("behind_app", False):
+                        # Behind the app's screens for as long as the first
+                        # restart of this row, a plain one, took to its page.
+                        first = next(iter(res.get("restarts", {}).values()), {})
+                        away_s = first.get("window_s") or 0
+                        if not away_s:
+                            res.setdefault("restarts", {})[name] = {"skipped": "no plain restart to go by"}
+                            continue
+                    r = restart_timing(f"{label}-{name}", options, limit_s=600, away_s=away_s)
                     if options["steam_args"] or options["webhelper_args"]:
                         # Whether the row's options reached the web helper.
                         try:

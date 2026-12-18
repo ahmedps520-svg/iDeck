@@ -271,6 +271,13 @@ class BootAb(unittest.TestCase):
                 self.assertRegex(prop, r"^x-[a-z-]+=(on|off|[0-9]+)$", row.label)
             names = [name for name, _ in row.restarts]
             self.assertEqual(len(names), len(set(names)), row.label)
+            # A start behind the app's screens lasts as long as the row's
+            # first restart, which must be a plain one.
+            if any(options.get("behind_app") for _, options in row.restarts):
+                self.assertEqual(row.restarts[0][1], {}, row.label)
+        # The agent's own number for a starting web helper.
+        hpp = (Path(__file__).resolve().parents[2] / "guest" / "agent" / "steam_ui.hpp").read_text()
+        self.assertIn(f"kWebhelperStartSeconds = {h.WEBHELPER_START_S};", hpp)
 
     def test_boot_argv(self):
         argv = ["qemu", "-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max,sve=off",
