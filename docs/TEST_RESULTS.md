@@ -1389,6 +1389,7 @@ Later builds, none of them published or run on a device:
 | 50051536594 | 82ffe86 | IPA built, with the memory watchdog that scales with the app's limit |
 | 50360903877 | 8601418 | IPA built, with the code cache step of 384 MiB in the memory plan |
 | 50380930549 | 4b58b4f | IPA built with `auto_benchmark`: the Steam benchmark card, and one run of it by itself per runtime |
+| 50391545896 | f20918f | IPA built with `auto_benchmark` (version 0.1.52): one benchmark file per run, and one run by itself per runtime and configuration |
 
 The first attempts:
 
