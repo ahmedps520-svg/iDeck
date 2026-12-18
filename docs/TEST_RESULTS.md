@@ -1173,6 +1173,35 @@ window detection and a compressed swap as large as the RAM.
 
 Not verified: anything on an iPhone or iPad.
 
+### CI, 2026-12-18: RAM, vCPUs and code cache one at a time (run 50325188957)
+
+Commit 99b88dc, version 0.1.20 not published. Eight boots, each with a first
+start of Steam and a restart; the time is from Steam's start to the sign-in
+page.
+
+| Linux | vCPUs | Code cache | First start | Restart | Typed text drawn |
+|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 41.3 s | 34.3 s | yes, yes |
+| 4096 MiB | 4 | 384 MiB | 43.7 s | 34.1 s | yes, yes |
+| 4096 MiB | 2 | 1024 MiB | 59.8 s | 43.7 s | yes, yes |
+| 4096 MiB | 2 | 128 MiB | 65.3 s | 65.6 s | yes, yes |
+| 1024 MiB | 2 | 128 MiB | 108.0 s | 95.6 s | yes, yes |
+| 1024 MiB | 2 | 256 MiB | 91.2 s | 59.2 s | yes, yes |
+| 1024 MiB | 4 | 128 MiB | 61.8 s | 57.7 s | yes, yes |
+| 1024 MiB | 4 | 256 MiB | 53.7 s | 49.8 s | yes, yes |
+
+- This machine was slower than the one of run 50051272821 (41.3 s against
+  23.4 s for the first row, for the same work in the guest), so the two
+  tables do not compare.
+- Nothing was killed for memory. The web helper was launched once in every
+  restart but that of the 1 GiB, 2 vCPU, 128 MiB row, where it was launched
+  twice.
+- The steps `provision` and `steam-htmlcache` are marked failed as in the
+  runs above; the second is fixed from commit b3a319a on.
+- What follows from it is in PERFORMANCE.md, "Steam in a small Linux".
+
+Not verified: anything on an iPhone or iPad.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:

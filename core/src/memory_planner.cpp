@@ -49,7 +49,11 @@ uint64_t tb_cache_for(uint64_t guest_mb) {
 // code is translated again. The cap is 1024 MiB because split-wx maps the
 // buffer twice and iDeck runs without the extended-virtual-addressing
 // entitlement; the boot log records the address space to revisit this.
-constexpr uint64_t kTbCacheSteps[] = {256, 512, 768, 1024};
+// Steam's client of 2026-12-16 translates less: 79 flushes before the
+// sign-in page at 128 MiB, 19 at 256, 9 at 384, 1 at 1024 (runtime.yml run
+// 50325188957). There 384 MiB started Steam within 6% of 1024, and 256 beat
+// 128 by 13 to 16% with 4 vCPUs, so both small steps are worth taking.
+constexpr uint64_t kTbCacheSteps[] = {256, 384, 512, 768, 1024};
 
 uint64_t gpu_budget_for(uint64_t guest_mb, bool vulkan) {
     // Steam's software-drawn UI: the display and a few window buffers.

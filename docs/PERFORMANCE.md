@@ -688,6 +688,28 @@ Run 47746336937, commit 0decbad, a slow machine (Linux up in 21.1 s), runtime 0.
 
 - Its program files are 22 to 26 MB more. This is CI's QEMU, built for Linux, not the one in the app.
 
+**Third run (50325188957, commit 99b88dc): RAM, vCPUs and code cache, one at a time.** The time is from Steam's start to the sign-in page. The work is what the guest ran, in millions of indirect jumps (QEMU's own counter), which does not depend on the machine's speed.
+
+| Linux | vCPUs | Code cache | First start | Restart | Work (first start, restart) | Code cache emptied | QEMU's own memory |
+|---|---|---|---|---|---|---|---|
+| 4096 MiB | 4 | 1024 MiB | 41.3 s | 34.3 s | 2,915, 621 | 1, 0 times | 315 to 359 MB |
+| 4096 MiB | 4 | 384 MiB | 43.7 s | 34.1 s | 2,883, 609 | 9, 3 times | 241 to 285 MB |
+| 4096 MiB | 2 | 1024 MiB | 59.8 s | 43.7 s | 2,780, 621 | 1, 0 times | 273 to 314 MB |
+| 4096 MiB | 2 | 128 MiB | 65.3 s | 65.6 s | 2,748, 692 | 68, 22 times | 177 to 197 MB |
+| 1024 MiB | 2 | 128 MiB | 108.0 s | 95.6 s | 4,159, 1,138 | 79, 26 times | 169 to 179 MB |
+| 1024 MiB | 2 | 256 MiB | 91.2 s | 59.2 s | 3,391, 765 | 19, 7 times | 186 to 219 MB |
+| 1024 MiB | 4 | 128 MiB | 61.8 s | 57.7 s | 3,507, 863 | 83, 26 times | 227 to 244 MB |
+| 1024 MiB | 4 | 256 MiB | 53.7 s | 49.8 s | 3,477, 783 | 19, 7 times | 273 to 284 MB |
+
+- **Times compare within one run only.** This run's machine needed 41.3 s for the row that took 23.4 s in the second run, for the same work (2,915 against 2,809 million jumps). From the next run on the report names the machine's processors (`host_cpu`).
+- **The page came up and the typed text was drawn in all 16 starts.** Nothing was killed for memory. `/dev/shm` could take 968 MB in the 1 GiB rows, all of their RAM, as the change above intends.
+- **The vCPUs cost the most.** With 2 instead of 4 the first start took 45% longer at 4 GiB (59.8 against 41.3 s) and 70 to 75% longer at 1 GiB. All cores of the CI machine are alike; an iPhone X has 2 fast and 4 slow ones, so this does not say what 4 vCPUs do there.
+- **Then the RAM.** With 2 vCPUs and a cache of 128 MiB, 1 GiB took 65% longer than 4 GiB (108.0 against 65.3 s), and the guest ran 51% more code. That is Linux making room: 196 MB went to the compressed swap, and it read 92,000 pages of files a second time in the first start and 245,000 more in the restart.
+- **Then the code cache.** At 1 GiB, 256 MiB instead of 128 made the first start 13% (4 vCPUs) and 16% (2 vCPUs) shorter, and the restart 14% and 38%. At 4 GiB, 384 MiB was within 6% of 1024 MiB (43.7 against 41.3 s; the restarts were equal). The memory plan now has 384 MiB as a step between 256 and 512 (`kTbCacheSteps`).
+- **The plan for a 3 GB iPhone is the last row:** 1 GiB, 4 vCPUs in Balanced, 256 MiB of cache with an app limit of 1,400 MiB (assumed). It took 30% longer than the large row to the sign-in page and 45% longer in the restart. The "twice as slow" of the second run was the row with 2 vCPUs and 128 MiB.
+- **The slowest row launched Steam's web helper twice in its restart,** 5.1 and 32.7 s after Steam's start, as the 512 MiB rows of the second run did. The second launch came with the slowest starts of both runs, not with one size of RAM.
+- **QEMU's memory grows with the vCPUs and with the cache.** Two more vCPUs cost 55 to 98 MB (27 to 49 each, the plan assumes 24); 1024 MiB of cache instead of 384 cost 74 MB. With 4 vCPUs and 256 MiB it was 273 to 284 MB against the plan's 276. The plan's numbers stay: the difference is far inside its margin, and this is not the app's QEMU.
+
 **Not measured:** anything on an iPhone or iPad, the library after sign-in, a game, and what iOS gives the app on a 3 GB device.
 
 ## Logged on the iPad from build 34

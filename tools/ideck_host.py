@@ -258,6 +258,29 @@ def qemu_memory(smaps: str, ram_mb: int, tb_mb: int) -> dict:
     return {k: round(v / 1024, 1) for k, v in out.items()} | {"tcg_cache_size": tb_mb, "guest_ram_size": ram_mb}
 
 
+def host_cpu(cpuinfo: str | None = None) -> dict:
+    """The test machine's processors, for the report: their number and kind
+    from /proc/cpuinfo. Two CI machines of the same name differ (the same row
+    took 23 s on one and 41 s on another), so times compare within a run."""
+    if cpuinfo is None:
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text()
+        except OSError:
+            cpuinfo = ""
+    kinds = set()
+    count = 0
+    for block in cpuinfo.split("\n\n"):
+        fields = dict(re.findall(r"^([^\t:\n]+)\t*: *(.*)$", block, re.M))
+        if "processor" not in fields:
+            continue
+        count += 1
+        if "model name" in fields:
+            kinds.add(fields["model name"])
+        elif "CPU part" in fields:
+            kinds.add(f'{fields.get("CPU implementer", "?")}/{fields["CPU part"]}')
+    return {"cpus": count or os.cpu_count() or 0, "cpu": ", ".join(sorted(kinds))}
+
+
 def disk_delta(before: dict, after: dict) -> dict:
     """What the virtual disks read between two "disk.io" answers of the
     agent: read requests, MiB and the time the requests took, per disk."""
@@ -920,6 +943,7 @@ def main() -> int:
     a.report.mkdir(parents=True, exist_ok=True)
     u = os.uname()  # a struct sequence: no _asdict()
     host = {k: getattr(u, k) for k in ("sysname", "nodename", "release", "version", "machine")}
+    host.update(host_cpu())
     report: dict = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "host": host,
                     "steps": []}
     t0 = time.time()

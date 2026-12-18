@@ -447,5 +447,15 @@ Rss:                   0 kB
                           "tcg_cache_size": 128, "guest_ram_size": 1024})
 
 
+class HostCpu(unittest.TestCase):
+    def test_arm_and_x86(self):
+        arm = "".join(f"processor\t: {n}\nBogoMIPS\t: 50.00\nCPU implementer\t: 0x41\n"
+                      f"CPU architecture: 8\nCPU part\t: 0xd49\n\n" for n in range(4))
+        self.assertEqual(h.host_cpu(arm), {"cpus": 4, "cpu": "0x41/0xd49"})
+        x86 = "".join(f"processor\t: {n}\nmodel name\t: AMD EPYC 7763 64-Core Processor\n\n" for n in range(2))
+        self.assertEqual(h.host_cpu(x86), {"cpus": 2, "cpu": "AMD EPYC 7763 64-Core Processor"})
+        self.assertEqual(h.host_cpu("")["cpu"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

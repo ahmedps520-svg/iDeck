@@ -243,7 +243,7 @@ TEST("memory: a 3 GB iPhone gets a 1 GiB Linux without Vulkan") {
     MemoryInputs in;
     in.physical_mb = 2960;
     in.app_limit_mb = 1400;
-    in.cpus = 2;
+    in.cpus = 4;   // 2P+4E in Balanced
     in.ram_file = true;
     MemoryPlan p = plan_memory(in);
     CHECK(p.fits);
@@ -251,6 +251,14 @@ TEST("memory: a 3 GB iPhone gets a 1 GiB Linux without Vulkan") {
     CHECK_EQ(p.tb_cache_mb, 256u);
     CHECK(!p.vulkan);
     CHECK_EQ(p.hostmem_mb, 0u);
+    CHECK(p.guest_mb / 4 + p.tb_cache_mb + p.gpu_budget_mb + p.overhead_mb <= 1400u);
+    // The 384 MiB step needs 45 MiB more, or the 2 vCPUs of Battery Saver.
+    in.app_limit_mb = 1450;
+    CHECK_EQ(plan_memory(in).tb_cache_mb, 384u);
+    in.app_limit_mb = 1400;
+    in.cpus = 2;
+    p = plan_memory(in);
+    CHECK_EQ(p.tb_cache_mb, 384u);
     CHECK(p.guest_mb / 4 + p.tb_cache_mb + p.gpu_budget_mb + p.overhead_mb <= 1400u);
     // A tighter limit first costs translated code, then the start.
     in.app_limit_mb = 1200;
@@ -284,7 +292,7 @@ TEST("memory: guest RAM and both views of the TCG cache fit the address space") 
     in.va_largest_mb = 1000;
     CHECK(!plan_memory(in).fits);
     in.va_largest_mb = 2000;
-    CHECK_EQ(plan_memory(in).tb_cache_mb, 256u);
+    CHECK_EQ(plan_memory(in).tb_cache_mb, 384u);
 }
 
 TEST("memory: 8 GB iPhone or iPad Air fits 3 GiB only with file-backed guest RAM") {
