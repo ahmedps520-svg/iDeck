@@ -17,6 +17,7 @@ struct HomeView: View {
                 }
                 if let step = runtime.steamBenchStep {
                     // The cross ends the measurement; Steam keeps running.
+                    // Only a test build starts one by itself.
                     NoticeCard(icon: "stopwatch", title: "Measuring Steam",
                                message: "Steam restarts by itself for about 10 minutes; leave \(Device.name) on and "
                                    + "Steam alone until this is gone. Now: \(step).") { runtime.cancelSteamBenchmark() }

@@ -82,12 +82,26 @@ enum Paths {
     static var guestSteamLog: URL { logs.appendingPathComponent("linux-steam.log") }
     static var guestSessionLog: URL { logs.appendingPathComponent("linux-session.log") }
     static var guestProvisionLog: URL { logs.appendingPathComponent("linux-provision.log") }
-    /// The last Steam benchmark (RuntimeController.startSteamBenchmark).
-    static var steamBench: URL { logs.appendingPathComponent("steam-bench.json") }
+    /// Steam benchmarks (RuntimeController.startSteamBenchmark): one file per
+    /// run, named by its time in UTC, so runs with different settings can be
+    /// compared from one copy of the Logs folder.
+    static func newSteamBench() -> URL {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return logs.appendingPathComponent("steam-bench-\(f.string(from: Date())).json")
+    }
+    /// The saved ones, oldest first.
+    static var steamBenches: [URL] {
+        ((try? fm.contentsOfDirectory(at: logs, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("steam-bench-") && $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
     /// Every log worth sending when something went wrong.
     static var allLogs: [URL] {
         [appLog, previousAppLog, crashLog, qemuLog, consoleLog, displaySnapshot,
-         guestSteamLog, guestSessionLog, guestProvisionLog, steamBench].filter { fm.fileExists(atPath: $0.path) }
+         guestSteamLog, guestSessionLog, guestProvisionLog].filter { fm.fileExists(atPath: $0.path) } + steamBenches
     }
 
     static var activeRuntimeVersion: String? {

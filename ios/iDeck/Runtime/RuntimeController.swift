@@ -1293,7 +1293,8 @@ final class RuntimeController: ObservableObject {
     private var steamBenchTask: Task<Void, Never>?
     private static let steamBenchKey = "ideck.steamBenchDone"
     /// Set when the app is built (ios.yml, auto_benchmark): such a build
-    /// measures Steam by itself, once per runtime, after Linux has started.
+    /// measures Steam by itself after Linux has started, once per runtime
+    /// and configuration (steamBenchConfig).
     nonisolated static let autoBenchmark =
         (Bundle.main.object(forInfoDictionaryKey: "IDeckAutoBenchmark") as? String) == "1"
     /// Opened one after the other once Steam has started: the CPU time of
@@ -1301,10 +1302,21 @@ final class RuntimeController: ObservableObject {
     private static let steamBenchActions = ["steam://open/downloads", "steam://open/games",
                                             "steam://url/StoreFrontPage", "steam://open/games"]
 
+    /// What a benchmark's numbers depend on besides the build and the
+    /// runtime. A start with another of these is measured again by itself,
+    /// so the larger code cache of a later start, or a Steam switch changed
+    /// in Settings, gives a second file to compare with the first.
+    private var steamBenchConfig: String {
+        let s = settings
+        return "native fp \(nativeFPInUse), code cache \(plan?.tbCacheMb ?? 0) MiB, \(s.profile.cpus) vCPUs, "
+            + "\(plan?.guestMb ?? 0) MiB, vulkan \(plan?.vulkan ?? false), software ui \(s.steamSoftwareUI), "
+            + "gpu ui \(s.steamGpuUI), light \(s.steamLightLibrary)/\(s.steamLightweight), small \(s.steamSmallMode)"
+    }
+
     /// Linux measures Steam (guest/agent/steam_bench.hpp): two starts, the
     /// first with Linux's file cache emptied, then a few of Steam's pages
     /// and an idle Steam. Steam restarts by itself meanwhile. The result goes
-    /// to Logs/steam-bench.json and, in short, to the log.
+    /// to Logs/steam-bench-<time>.json and, in short, to the log.
     func startSteamBenchmark(reason: String) {
         // A client update Steam is installing is never interrupted.
         guard steamBenchTask == nil, steamUpdate == nil, agent != nil, case .running = phase else { return }
@@ -1321,7 +1333,7 @@ final class RuntimeController: ObservableObject {
 
     private func runSteamBenchOnce() async {
         guard RuntimeController.autoBenchmark else { return }
-        let stamp = "\(bootRuntimeVersion)|\(RuntimeController.appBuild)"
+        let stamp = "\(bootRuntimeVersion)|\(RuntimeController.appBuild)|\(steamBenchConfig)"
         guard UserDefaults.standard.string(forKey: RuntimeController.steamBenchKey) != stamp else { return }
         // Steam's journal is first read 20 s after Linux is up: only then is
         // a client update known. One that runs is waited for (an hour at most).
@@ -1333,7 +1345,7 @@ final class RuntimeController: ObservableObject {
         // Marked before it runs: a benchmark that went wrong is not repeated
         // at every start. Performance has a button for another run.
         UserDefaults.standard.set(stamp, forKey: RuntimeController.steamBenchKey)
-        startSteamBenchmark(reason: "once for this build and runtime")
+        startSteamBenchmark(reason: "once for this build, runtime and configuration")
     }
 
     private func runSteamBenchmark(reason: String) async {
@@ -1346,6 +1358,8 @@ final class RuntimeController: ObservableObject {
         var result: [String: Any] = [
             "app_build": RuntimeController.appBuild,
             "runtime": bootRuntimeVersion,
+            "config": steamBenchConfig,
+            "reason": reason,
             "device": Device.summary,
             "os": "\(Device.os) \(UIDevice.current.systemVersion)",
             "vcpus": s.profile.cpus,
@@ -1387,7 +1401,9 @@ final class RuntimeController: ObservableObject {
         result["available_mb"] = Int(memory.sample.available >> 20)
         if JSONSerialization.isValidJSONObject(result),
            let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: Paths.steamBench, options: .atomic)
+            try? data.write(to: Paths.newSteamBench(), options: .atomic)
+            // The 12 newest are kept.
+            for old in Paths.steamBenches.dropLast(12) { try? FileManager.default.removeItem(at: old) }
         }
         let summary = RuntimeController.steamBenchSummaryLine(result)
         DiagLog.write("steam bench: \(summary)")

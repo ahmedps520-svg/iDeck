@@ -54,7 +54,7 @@ struct PerformanceView: View {
                                     .disabled(!runtime.isRunning || runtime.steamUpdate != nil)
                             }
                         }
-                        Text("Linux restarts Steam twice and measures it: the time to its window, the CPU time it takes, a few of its pages and what it uses when idle. Needs runtime 0.1.20. The result is saved as steam-bench.json with the logs.")
+                        Text("Linux restarts Steam twice and measures it: the time to its window, the CPU time it takes, a few of its pages and what it uses when idle. Needs runtime 0.1.20. Each result is saved as steam-bench-<time>.json with the logs.")
                             .font(.caption).foregroundStyle(Theme.textSecondary)
                         if let step = runtime.steamBenchStep {
                             Text("Now: \(step)").font(.caption.monospaced()).foregroundStyle(.white)
