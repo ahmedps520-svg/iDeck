@@ -25,6 +25,13 @@ if ! grep -q '^/dev/zram0 ' /proc/swaps; then
     mkswap /dev/zram0 >/dev/null
     swapon -p 100 /dev/zram0
 fi
+# Steam keeps window buffers of 25 MiB each in /dev/shm, 2 to 12 of them: in
+# a 768 MiB guest 325 of the 358 MB that fit there (boot test 50051272821),
+# and a full /dev/shm ends its web helper. Linux lets /dev/shm take half of
+# RAM. With a swap as large as RAM behind it, it may take as much as RAM.
+if [ "$size_kb" = "$mem_kb" ]; then
+    mount -o remount,size=${mem_kb}k /dev/shm || echo "zram-swap: /dev/shm keeps its size" >&2
+fi
 # Swap to zram before dropping file cache; one page at a time (no readahead).
 sysctl -q vm.swappiness=100 vm.page-cluster=0
 echo "zram-swap: $((size_kb / 1024)) MiB lz4 swap on /dev/zram0"

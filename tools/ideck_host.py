@@ -761,16 +761,25 @@ def boot_argv(argv: list, row: Boot) -> list:
 # is 1 GiB for Linux, and 2 vCPUs.
 # Run 50040643016: Steam's sign-in page came up and took text in every size
 # from 4 GiB down to 1 GiB, with nothing killed; its times ended at the splash
-# (sign_in_button_pixels) and do not count. Most of Steam's memory there was
-# window buffers of 2560 x 2560 pixels, 2 to 12 of 25 MiB each, on a 1280 x 720
-# screen. Now: do they shrink with the screen, and does less than 1 GiB do?
+# (sign_in_button_pixels) and do not count.
+# Run 50051272821, 2 vCPUs and 128 MiB of TCG cache: the page came up and took
+# text in 1 GiB, 768 and 512 MiB; at 512 Steam launched its web helper twice
+# in each start. From Steam's start to the page 52.5 s in 1 GiB against 23.4 s
+# with 4 GiB, 4 vCPUs and a cache of 1 GiB, and QEMU emptied its cache 79
+# times against once. Steam's window buffers in /dev/shm are 2560 x 2560
+# pixels at 960 x 540 as at 1280 x 720.
+# Now: which of the three costs the time (RAM, vCPUs, cache), and the cache of
+# 384 MiB the M5 iPad runs with.
 WARM = (("warm", {}),)
 BOOT_AB = [
     Boot("4096", restarts=WARM),
-    Boot("1024", memory=1024, cpus=2, tb_mb=128, restarts=WARM),
-    Boot("1024-540p", memory=1024, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
-    Boot("768-540p", memory=768, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
-    Boot("512-540p", memory=512, cpus=2, tb_mb=128, screen=(960, 540), restarts=WARM),
+    Boot("4096-tb384", tb_mb=384, restarts=WARM),
+    Boot("4096-2cpu", cpus=2, restarts=WARM),
+    Boot("4096-2cpu-tb128", cpus=2, tb_mb=128, restarts=WARM),
+    Boot("1024-2cpu-tb128", memory=1024, cpus=2, tb_mb=128, restarts=WARM),
+    Boot("1024-2cpu-tb256", memory=1024, cpus=2, tb_mb=256, restarts=WARM),
+    Boot("1024-4cpu-tb128", memory=1024, cpus=4, tb_mb=128, restarts=WARM),
+    Boot("1024-4cpu-tb256", memory=1024, cpus=4, tb_mb=256, restarts=WARM),
 ]
 
 
