@@ -1510,9 +1510,35 @@ Changed after it (not on the device yet):
   (`steam: options …`) or why they were refused, and a crash on a `vkr-`
   thread logs whether *GPU-drawn Steam UI* was on.
 
+### Linux runtime 0.1.21: published (run 50494063801, 2026-12-19)
+
+Commit 25981a7. Release `runtime-0.1.21`; `runtime-latest/manifest.json` names
+0.1.21.
+
+What is new in the image: Steam's settings survive a runtime update. The agent
+makes `/var/lib/ideck` itself, and `init-home` keeps the copy on `/home`
+current at every boot (the cause of the crash of build 52 above).
+
+Boot test (the fast kind of machine, `0x41/0xd84`, so its times do not compare
+with the 0.1.20 release test; 4 vCPUs, software-drawn Steam UI, 1 GiB TCG
+cache):
+- Linux up in 15.6 s. Steam's settings, sent the moment the agent answered on
+  the new system disk, were written (`steam-configure-at-ready`, the step no
+  run had before). Steam showed its window 238.4 s after the boot.
+- `steam.bench`, two starts: window 18.9 s from disk and 13.3 s after it,
+  Steam quiet from 33.4 and 26.3 s, 50.8 and 37.0 CPU-seconds, one launch of
+  the web helper in each. Idle Steam: 0.13 CPUs.
+- `fpcheck`: 189 patterns and the mixed sequences equal to hardware.
+- Provisioning ends as "failed" as in every CI run (no GPU, no sound device).
+- `ci.yml` run 50494032466 passed for the same commit.
+
+Not verified: anything on the iPad. It has runtime 0.1.20; the first boot
+after an update to 0.1.21 is the real test of this fix.
+
 ### iOS app builds (`ios.yml`)
 
-Later builds, none of them published or run on a device:
+Later builds, none of them published. Of these only 0.1.52 has been started on
+a device:
 
 | Run | Commit | Result |
 |---|---|---|
@@ -1523,6 +1549,8 @@ Later builds, none of them published or run on a device:
 | 50380930549 | 4b58b4f | IPA built with `auto_benchmark`: the Steam benchmark card, and one run of it by itself per runtime |
 | 50391545896 | f20918f | IPA built with `auto_benchmark` (version 0.1.52): one benchmark file per run, and one run by itself per runtime and configuration |
 | 50478727542 | 485963e | IPA built with `auto_benchmark` (version 0.1.53): a crash on a graphics thread sets Steam back to software drawing, and each start logs Steam's options. Never installed: its guard also switched *Software-rendered Steam UI* on after a Vulkan crash of any kind |
+| 50494066727 | 25981a7 | IPA built with `auto_benchmark`: the guard is for the *GPU-drawn Steam UI* switch only again, and a refused write of Steam's options is logged. Not downloaded or installed; build 55 has the same changes |
+| 50497163057 | b2ce66b | IPA built with `remote_control` and without `auto_benchmark` (version 0.1.55, `IDeckRemoteControl` = 1 in its Info.plist): the first build with `RemoteControl.swift`, which the computer drives over USB with `tools/ipad_lab.py`. The Swift side has only been compiled; nothing of it has run |
 
 The first attempts:
 
