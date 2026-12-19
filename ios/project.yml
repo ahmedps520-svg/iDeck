@@ -46,6 +46,9 @@ settings:
     # "1": the build measures Steam by itself once per runtime (ios.yml,
     # auto_benchmark; RuntimeController.autoBenchmark).
     IDECK_AUTO_BENCHMARK: ""
+    # "1": the build can be driven from the computer it is plugged into
+    # (ios.yml, remote_control; RemoteControl.swift). Never in a published build.
+    IDECK_REMOTE_CONTROL: ""
 packages:
   CocoaSpice:
     url: https://github.com/utmapp/CocoaSpice.git

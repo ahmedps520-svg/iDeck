@@ -30,6 +30,8 @@
 	<string>$(IDECK_APP_GROUP)</string>
 	<key>IDeckAutoBenchmark</key>
 	<string>$(IDECK_AUTO_BENCHMARK)</string>
+	<key>IDeckRemoteControl</key>
+	<string>$(IDECK_REMOTE_CONTROL)</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Linux games and Steam voice chat can use the microphone. iDeck only passes it to Linux while a game asks for it.</string>
 	<key>NSLocalNetworkUsageDescription</key>

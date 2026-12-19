@@ -1172,6 +1172,14 @@ final class RuntimeController: ObservableObject {
         if launcher?.running == true { try? await qmp?.quit() }
     }
 
+    /// QEMU's monitor for the remote control of test builds (RemoteControl):
+    /// what the CI boot test uses on its own QEMU, such as key presses and
+    /// pointer events for Linux.
+    func qmpExecute(_ command: String, _ arguments: [String: Any]?) async throws -> Any {
+        guard let qmp else { throw RemoteControl.Failure("Linux is not running") }
+        return try await qmp.execute(command, arguments)
+    }
+
     // MARK: Steam helpers used by the UI
 
     func steamStatus() async -> [String: Any] {

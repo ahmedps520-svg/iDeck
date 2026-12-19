@@ -85,6 +85,35 @@ sysroot, signs automatically and uploads. Secrets are only written to a temp
 file that is deleted afterwards and are never echoed. Read
 [DISTRIBUTION](DISTRIBUTION.md) first: this edition has no JIT.
 
+### Test builds driven from the computer
+
+`remote_control` makes a sideload build that the computer it is plugged into
+can drive (`ios/iDeck/Runtime/RemoteControl.swift`, `tools/ipad_lab.py`). Such
+a build is never published.
+
+- **What it is for:** device tests without a person at the iPad for every
+  step. The computer starts and shuts down Linux, changes settings, sends
+  requests to the agent in Linux and to QEMU's monitor, runs the Steam
+  benchmark, takes pictures of the Linux screen and copies the Logs folder.
+- **What still needs the device:** opening iDeck through StikDebug. QEMU
+  starts once per launch of the app, and JIT needs StikDebug attached for it,
+  so every start of Linux is one launch by hand.
+- **How it is reached:** iDeck listens on port 27100 of the device's loopback
+  interface only. Apple's USB service on the computer (it comes with Apple
+  Devices or iTunes) opens a connection to that port through the cable, so
+  nothing goes over the network and nothing else is installed.
+- **Who may use it:** the first computer that connects sets a token in iDeck,
+  kept in `dist/ipad-lab-token.txt` on the computer; later requests need it.
+  Another app on the device could reach the loopback interface too.
+
+```
+python tools/ipad_lab.py status
+python tools/ipad_lab.py start
+python tools/ipad_lab.py wait running
+python tools/ipad_lab.py bench
+python tools/ipad_lab.py pull dist/device-logs/Logs-now
+```
+
 ### Runner image
 
 UTM 5's sysroot targets the iOS 26 SDK, so the jobs use `macos-26` with the

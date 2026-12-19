@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
     @Published var settings = Settings.load() {
         didSet { settings.save() }
     }
+    /// Test builds only (RemoteControl.enabled).
+    private var remote: RemoteControl?
 
     init() {
         let rt = RuntimeController()
@@ -37,6 +39,11 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: Settings.changedOnDisk, object: nil,
                                                queue: .main) { [weak self] _ in
             Task { @MainActor in self?.settings = Settings.load() }
+        }
+        if RemoteControl.enabled {
+            let remote = RemoteControl(model: self)
+            remote.start()
+            self.remote = remote
         }
     }
 
