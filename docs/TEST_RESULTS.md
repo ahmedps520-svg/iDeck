@@ -1479,15 +1479,36 @@ Installed with iloader from `dist/build52` (CI run 50391545896). Logs:
   with: … '-noverifyfiles' '-nofriendsui' '-nochatui' '-no-cef-sandbox'
   'steam://open/minigameslist'`. Every earlier device session has
   `'-cef-disable-gpu' '-cef-disable-gpu-compositing'` there.
-- **Not known:** which setting was in effect. The app did not log the options
-  it sends, and its guard did not fire at the next launch, so *GPU-drawn Steam
-  UI* was off on disk by then. That leaves *Software-rendered Steam UI* off,
-  with the web helper's OpenGL reaching Zink some other way; not confirmed.
+- **The app's settings were right:** *Software-rendered Steam UI* on,
+  *GPU-drawn Steam UI* off (screenshot from the user the same day; the guard
+  for the GPU switch did not fire at the next launch either).
+- **Why Steam did not get them:** the app sends Steam's settings the moment
+  the agent answers (10:34:18, 7 s before Steam's unit started). The agent
+  writes them to `/var/lib/ideck/steam.env`, and on the new system disk of a
+  runtime update nothing had made `/var/lib/ideck` yet: the write failed, and
+  build 52 did not log that. `init-home` then restored the copy on `/home`.
+  That copy was only written when `/home` was already mounted at the time of
+  a write, which it is not when Linux has just come up (the agent starts
+  before the local filesystems), so it could be weeks old. The one on this
+  iPad had Small Mode on and software drawing off, which fits the *GPU-drawn
+  Steam UI* experiment of 2026-11-24 (build 41). This is read from the code
+  and the launch line; the file itself was not looked at.
 - **The benchmark did not run** (the crash came before Steam was up).
+- **Expected for the next start of 0.1.20, not verified:** `/var/lib/ideck`
+  exists now, so the app's settings are written and Steam draws in software.
 
-Changed after it (not on the device yet): a crash on a `vkr-` thread now sets
-both switches back to software drawing and says what they were, and every start
-logs the Steam options that were sent (`steam: options …`).
+Changed after it (not on the device yet):
+
+- **Runtime 0.1.21:** the agent makes `/var/lib/ideck` itself, a copy on
+  `/home` that cannot be written yet is no error, and `init-home` writes that
+  copy from the system disk's file at every boot (it restores it only where
+  the system disk has none).
+- **CI boot test:** sends Steam's settings the moment the agent answers, on
+  its new system disk, and fails the run if they are refused
+  (`steam-configure-at-ready`). No run sent them that early before.
+- **App:** every start logs the Steam options that were sent
+  (`steam: options …`) or why they were refused, and a crash on a `vkr-`
+  thread logs whether *GPU-drawn Steam UI* was on.
 
 ### iOS app builds (`ios.yml`)
 
@@ -1501,7 +1522,7 @@ Later builds, none of them published or run on a device:
 | 50360903877 | 8601418 | IPA built, with the code cache step of 384 MiB in the memory plan |
 | 50380930549 | 4b58b4f | IPA built with `auto_benchmark`: the Steam benchmark card, and one run of it by itself per runtime |
 | 50391545896 | f20918f | IPA built with `auto_benchmark` (version 0.1.52): one benchmark file per run, and one run by itself per runtime and configuration |
-| 50478727542 | 485963e | IPA built with `auto_benchmark` (version 0.1.53): a crash on a graphics thread sets Steam back to software drawing, and each start logs Steam's options. Not on a device yet |
+| 50478727542 | 485963e | IPA built with `auto_benchmark` (version 0.1.53): a crash on a graphics thread sets Steam back to software drawing, and each start logs Steam's options. Never installed: its guard also switched *Software-rendered Steam UI* on after a Vulkan crash of any kind |
 
 The first attempts:
 

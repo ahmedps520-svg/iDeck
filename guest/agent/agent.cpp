@@ -334,15 +334,8 @@ Reply execute_slow(const Job& job) {
         g_steam_ui.set_start_nice(static_cast<int>(start_nice));
         // /var/lib/ideck is read by the launcher; the copy on the library
         // disk survives runtime updates (system disk replacement).
-        const std::string paths[] = {std::string(kStateDir) + "/steam.env", "/home/.ideck/steam.env"};
-        for (const std::string& path : paths) {
-            std::string tmp = path + ".tmp";
-            std::FILE* f = std::fopen(tmp.c_str(), "wb");
-            if (!f) return fail("cannot write " + path);
-            std::fwrite(env.data(), 1, env.size(), f);
-            std::fclose(f);
-            if (std::rename(tmp.c_str(), path.c_str()) != 0) return fail("cannot replace " + path);
-        }
+        const std::string error = agent::save_steam_env(env, kStateDir, "/home/.ideck");
+        if (!error.empty()) return fail(error);
         return rep;
     }
     if (job.op == "steam.ui") {

@@ -588,9 +588,11 @@ LIGHT_TYPED = {"base", "base-again"}
 
 def failed_steam_steps(steps: list) -> list:
     """The steps of a boot test that fail it: a restart of Steam without a
-    window ("steam-ab-...") and shared memory left by a stopped Steam."""
+    window ("steam-ab-..."), shared memory left by a stopped Steam, and
+    Steam's settings refused when Linux has just come up."""
     return [s["step"] for s in steps
-            if not s.get("ok") and (str(s.get("step")).startswith("steam-ab-") or s.get("step") == "steam-shm")]
+            if not s.get("ok") and (str(s.get("step")).startswith("steam-ab-")
+                                    or s.get("step") in ("steam-shm", "steam-configure-at-ready"))]
 
 
 # The compiled form of Steam's main script is by far the largest entry of the
@@ -1137,6 +1139,19 @@ def main() -> int:
         report["kpti"] = (ready or {}).get("kpti", "")
         # Boot messages that show which kernel parameters took effect.
         report["kernel_log"] = (ready or {}).get("kernel_log")
+        if not a.bench_only:
+            # What the app does the moment the agent answers: its Steam
+            # settings, before /home is mounted and long before Steam starts.
+            # The system disk is new here, as after a runtime update. Until
+            # runtime 0.1.20 the agent could not write them then (nothing had
+            # made /var/lib/ideck) and Steam started with the copy /home
+            # held: on the iPad an old one with GPU drawing, which crashed
+            # iDeck (build 52). No run sent them this early before.
+            try:
+                agent.request("steam.configure", {"lightweight": True, "cef_software": a.steam_software_ui})
+                log("steam-configure-at-ready", {"cef_software": a.steam_software_ui})
+            except Exception as e:  # noqa: BLE001
+                log("steam-configure-at-ready", str(e), ok=False)
         log("status", agent.request("status"))
 
         def fpcheck():

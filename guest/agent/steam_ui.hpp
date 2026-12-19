@@ -105,6 +105,19 @@ std::string chromium_switches(const std::string& cmdline, size_t limit = 3000);
 // inside one switch (--js-flags=--a+--b). dashes 1: options of the Steam
 // client itself (-cef-disable-hang-timeouts).
 bool valid_option_words(const std::string& args, size_t dashes);
+// Steam's launch preferences as steam.configure writes them: `env` becomes
+// <state_dir>/steam.env, which ideck-steam-launch reads, and
+// <home_copy_dir>/steam.env where that directory exists. Returns an empty
+// text, or what could not be written.
+// state_dir is on the system disk, which a runtime update replaces, and is
+// made here: the app sends its settings as soon as the agent answers, before
+// anything else has made it on a new disk. Until runtime 0.1.20 the write
+// failed there and Steam started with whatever copy /home held (on the iPad,
+// build 52: one with GPU drawing, weeks old, which crashed iDeck).
+// home_copy_dir is on the library disk, which is mounted after the agent
+// starts: a copy that cannot be written is no error, because init-home
+// copies the file once /home is there.
+std::string save_steam_env(const std::string& env, const std::string& state_dir, const std::string& home_copy_dir);
 
 class SteamUi {
 public:

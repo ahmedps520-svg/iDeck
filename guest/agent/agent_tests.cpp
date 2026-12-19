@@ -227,6 +227,35 @@ TEST("agent: Steam UI helpers") {
     CHECK_EQ(libs[0], std::string("libvulkan_virtio"));
     CHECK(graphics_libraries("ffff0000-ffff1000 r-xp 0 fe:00 3 /usr/lib/libc.so.6\n").empty());
 
+    // Steam's launch preferences on a new system disk: nothing has made the
+    // state directory yet, and /home (with the copy's directory) is not
+    // mounted when the app's first steam.configure arrives.
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "ideck-agent-steam-env";
+    fs::remove_all(tmp);
+    const std::string state = (tmp / "var" / "lib" / "ideck").string();
+    const std::string home = (tmp / "home" / ".ideck").string();
+    auto text = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    fs::create_directories(tmp / "var");
+    CHECK_EQ(save_steam_env("A=1\n", state, home), std::string());
+    CHECK_EQ(text(state + "/steam.env"), std::string("A=1\n"));
+    CHECK(!fs::exists(home));  // no copy on the system disk under the mount point
+    // With /home mounted the copy follows every write, and nothing is left behind.
+    fs::create_directories(home);
+    CHECK_EQ(save_steam_env("A=2\n", state, home), std::string());
+    CHECK_EQ(text(state + "/steam.env"), std::string("A=2\n"));
+    CHECK_EQ(text(home + "/steam.env"), std::string("A=2\n"));
+    CHECK(!fs::exists(state + "/steam.env.tmp"));
+    CHECK(!fs::exists(home + "/steam.env.tmp"));
+    // A state directory that cannot be made is the one error.
+    { std::ofstream(tmp / "file") << "x"; }
+    CHECK(!save_steam_env("A=3\n", (tmp / "file" / "ideck").string(), home).empty());
+    CHECK_EQ(text(home + "/steam.env"), std::string("A=2\n"));
+    fs::remove_all(tmp);
+
     // Without its thread (not started here) a request returns the last status.
     SteamUi ui;
     CHECK(ui.request("away", 10).is_object());

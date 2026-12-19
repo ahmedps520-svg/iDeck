@@ -1,8 +1,10 @@
 #include "steam_ui.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "sysinfo.hpp"
 
@@ -127,6 +129,31 @@ bool valid_option_words(const std::string& args, size_t dashes) {
         if (!ok) return false;
     }
     return true;
+}
+
+namespace {
+// The whole text or the old file: written beside it and renamed.
+bool replace_file(const std::string& path, const std::string& text) {
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    const bool written = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    const bool closed = std::fclose(f) == 0;
+    std::error_code ec;
+    if (written && closed) std::filesystem::rename(tmp, path, ec);
+    if (written && closed && !ec) return true;
+    std::filesystem::remove(tmp, ec);
+    return false;
+}
+}  // namespace
+
+std::string save_steam_env(const std::string& env, const std::string& state_dir, const std::string& home_copy_dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(state_dir, ec);
+    const std::string path = state_dir + "/steam.env";
+    if (!replace_file(path, env)) return "cannot write " + path;
+    if (std::filesystem::is_directory(home_copy_dir, ec)) replace_file(home_copy_dir + "/steam.env", env);
+    return "";
 }
 
 std::vector<std::string> graphics_libraries(const std::string& maps) {

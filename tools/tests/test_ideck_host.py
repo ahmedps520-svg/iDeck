@@ -437,6 +437,11 @@ class BootAb(unittest.TestCase):
         self.assertEqual(h.failed_steam_steps(steps), ["steam-ab-light-perf", "steam-ab-zink", "steam-shm"])
         self.assertEqual(h.failed_steam_steps([{"step": "provision", "ok": False},
                                                {"step": "steam-shm", "ok": True}]), [])
+        # The iPad, build 52 with runtime 0.1.20: Steam's settings were not
+        # written on a new system disk.
+        self.assertEqual(h.failed_steam_steps([{"step": "steam-configure-at-ready", "ok": False}]),
+                         ["steam-configure-at-ready"])
+        self.assertEqual(h.failed_steam_steps([{"step": "steam-configure-at-ready", "ok": True}]), [])
 
 
 class SteamWindow(unittest.TestCase):

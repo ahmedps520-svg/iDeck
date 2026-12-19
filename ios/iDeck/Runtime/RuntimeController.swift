@@ -159,27 +159,26 @@ final class RuntimeController: ObservableObject {
             DiagLog.write(previous.logLine)
             previousSessionNotice = previous.userMessage
             // "vkr-ring" threads run Linux's Vulkan commands in MoltenVK. With
-            // Steam's interface drawn by the GPU iDeck crashed there on
-            // device: SIGSEGV in vkCmdBindPipeline after MoltenVK could not
-            // compile a shader of Mesa's Zink (build 41 with GPU-drawn UI;
-            // build 52, where Steam had started without its software
-            // options). Either switch leads there, so both go back to the
-            // software default.
+            // Steam's interface drawn by the GPU (experimental: OpenGL on
+            // Vulkan through Mesa's Zink) iDeck crashed there on device:
+            // SIGSEGV in vkCmdBindPipeline after MoltenVK could not compile
+            // one of Zink's shaders (build 41). The same crash on build 52
+            // had the switch off here: a runtime update had brought an old
+            // copy of it back inside Linux (fixed in runtime 0.1.21), which
+            // is why the other case is logged too.
             if previous.signal != nil, let thread = previous.crashThread, thread.hasPrefix("vkr-") {
                 var changed = Settings.load()
-                let was = "GPU-drawn UI \(changed.steamGpuUI), software-rendered UI \(changed.steamSoftwareUI)"
-                if changed.steamGpuUI || !changed.steamSoftwareUI {
+                if changed.steamGpuUI {
                     changed.steamGpuUI = false
-                    changed.steamSoftwareUI = true
                     changed.save()
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: Settings.changedOnDisk, object: nil)
                     }
-                    DiagLog.write("steam: software-rendered UI switched on after a crash on \(thread) (was: \(was))")
+                    DiagLog.write("steam: GPU-drawn UI switched off after a crash on \(thread)")
                     previousSessionNotice = "iDeck crashed in the graphics driver while Steam's interface was drawn by the GPU, "
-                        + "so Steam's interface is drawn in software again. You can change that in Settings."
+                        + "so GPU-drawn Steam UI was switched off. It is experimental; you can switch it back on in Settings."
                 } else {
-                    DiagLog.write("steam: crash on \(thread) with the software defaults already set (\(was))")
+                    DiagLog.write("steam: crash on \(thread) with GPU-drawn UI off")
                 }
             }
             // QEMU's vCPU threads ("CPU n/TCG") run Linux's code, and with
@@ -1085,9 +1084,14 @@ final class RuntimeController: ObservableObject {
             + " gpu_ui=\(gpuUI) light_library=\(s.steamLightLibrary) lightweight=\(s.steamLightweight)"
             + " small_mode=\(s.steamSmallMode)"
         // Logged at every start: what Steam draws with decides whether the
-        // GPU path is in use, and a crash log has to show it.
-        guard (try? await agent.request("steam.configure", options)) != nil else {
-            DiagLog.write("steam: options not written (\(signature))")
+        // GPU path is in use, and a crash log has to show it. Runtimes up to
+        // 0.1.20 refuse the options on a new system disk (the first start
+        // after a runtime update); Steam then starts with the copy Linux
+        // kept on the library disk.
+        do {
+            _ = try await agent.request("steam.configure", options)
+        } catch {
+            DiagLog.write("steam: options not written (\(signature)): \(error)")
             return
         }
         let applied = UserDefaults.standard.string(forKey: RuntimeController.appliedSteamOptionsKey)
