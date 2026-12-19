@@ -1451,6 +1451,44 @@ Not verified:
   runtimes 0.1.15 to 0.1.20 have not been installed there.
 - The library after sign-in, and the benchmark on a device.
 
+### Device, 2026-12-19: build 52 and runtime 0.1.20, first start (iPad Pro M5, iPadOS 27.2)
+
+Installed with iloader from `dist/build52` (CI run 50391545896). Logs:
+`dist/device-logs/Logs-before-build52` (before the install) and
+`Logs-build52-crash1`.
+
+- **Build 52 with runtime 0.1.14:** Linux and Steam came up (user report; that
+  session's log was rotated away before the logs were pulled).
+- **Runtime update to 0.1.20 in the app:** done. Linux up in 7 s
+  (`guest agent ready after 7s`), 4096 MiB, 6 vCPUs, 384 MiB code cache, native
+  floating point on, Vulkan on. Steam installed its own client update
+  (205 MB, version 1794536281 to 1797451042) in 57 s and restarted.
+- **iDeck crashed 13 s after Steam finished that update** (10:35:35 UTC, 77 s
+  after Linux was ready, the user on Home): `SIGSEGV at 0x688` on thread `vkr-ring-5` in
+  `MVKCommandBuffer::recordBindPipeline` ← `vkCmdBindPipeline` ←
+  `vn_dispatch_vkCmdBindPipeline`. The same place as the build 41 crash.
+- **What led there (qemu.log):** a Vulkan device with 29 extensions was
+  created, and MoltenVK then failed to compile two of its shaders into
+  pipelines: a geometry shader (`redefinition of parameter 'gl_PrimitiveID'`,
+  `VARYING_SLOT_PRIMITIVE_ID` undeclared) and a vertex shader
+  (`uniform_0_32_1BufferSize / 4u`: a pointer divided by a number). The names
+  are those of Mesa's Zink (`VARYING_SLOT_*`, `uniform_0@32`) around a shader of
+  Chromium's ANGLE (`_uposition`): Steam's web helper was drawing with OpenGL
+  on Vulkan. A bind of the pipeline that was never made then reached MoltenVK.
+- **Steam had started without its software options:** `Steam Client launched
+  with: … '-noverifyfiles' '-nofriendsui' '-nochatui' '-no-cef-sandbox'
+  'steam://open/minigameslist'`. Every earlier device session has
+  `'-cef-disable-gpu' '-cef-disable-gpu-compositing'` there.
+- **Not known:** which setting was in effect. The app did not log the options
+  it sends, and its guard did not fire at the next launch, so *GPU-drawn Steam
+  UI* was off on disk by then. That leaves *Software-rendered Steam UI* off,
+  with the web helper's OpenGL reaching Zink some other way; not confirmed.
+- **The benchmark did not run** (the crash came before Steam was up).
+
+Changed after it (not on the device yet): a crash on a `vkr-` thread now sets
+both switches back to software drawing and says what they were, and every start
+logs the Steam options that were sent (`steam: options …`).
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:
