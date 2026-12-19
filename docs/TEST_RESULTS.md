@@ -1412,6 +1412,45 @@ Result: the switch is not made a default
 Not verified: anything on an iPhone or iPad, and whether the switch
 prevents a start without a window (none occurred here).
 
+### Linux runtime 0.1.20: published (run 50399000505, 2026-12-18)
+
+Commit e7d0928. Release `runtime-0.1.20`; `runtime-latest/manifest.json` names
+0.1.20. The app installs it from Runtime › Check for Runtime Update.
+
+What is new in the image:
+- A guest of up to 1.75 GiB gets a compressed swap as large as its RAM, and
+  its `/dev/shm` may take as much as its RAM.
+- The agent leaves a starting web helper at normal priority for its first two
+  minutes, also while the app shows its own screens.
+- The agent operation `steam.bench`
+  ([STEAM](STEAM.md#steam-benchmark-runtime-0120)).
+- The agent reports the swappiness in use.
+
+Boot test (the slow kind of machine, `0x41/0xd49`; 4 vCPUs, software-drawn
+Steam UI, 1 GiB TCG cache):
+- Linux up in 22.6 s. Steam installed itself and showed its window 394.2 s
+  after the boot.
+- Steam restarts: window after 27.9 and 29.5 s with a warm file cache, 39.1 s
+  with an empty one; 596 to 624 million jump lookups. 29.6 s for the sampled
+  start, 67.1 s with zink, 32.6 s back at the default.
+- One launch of the web helper in each restart, and no child of it gave up.
+  `/dev/shm` held 0 bytes after each stop; a running Steam held 79 to 192 MB.
+- From the service's start to Steam's first line: 0.41 to 1.28 s.
+- `steam.bench`, two starts: window 32.6 s from disk and 24.1 s after it,
+  Steam quiet from 40.0 and 31.9 s, 89.2 and 70.2 CPU-seconds, one launch of
+  the web helper in each (the count that was wrong in run 50380925244). The
+  screen had the sign-in page 38.6 and 28.4 s after the agent began to wait.
+  Idle Steam: 0.24 CPUs.
+- Typing 150 letters: 32.9 CPU-seconds, text drawn.
+- `fpcheck`: 189 patterns and the mixed sequences equal to hardware.
+- Provisioning ends as "failed" as in every CI run (no GPU, no sound device).
+- `ci.yml` run 50398961394 passed for the same commit.
+
+Not verified:
+- Anything on the iPad. Builds after 42 have not been started there, and
+  runtimes 0.1.15 to 0.1.20 have not been installed there.
+- The library after sign-in, and the benchmark on a device.
+
 ### iOS app builds (`ios.yml`)
 
 Later builds, none of them published or run on a device:
