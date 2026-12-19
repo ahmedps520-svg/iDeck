@@ -181,7 +181,10 @@ class Lab:
         dest.mkdir(parents=True, exist_ok=True)
         names = []
         for entry in sorted(self.call("file.list"), key=lambda e: e["name"]):
-            (dest / entry["name"]).write_bytes(self.read_file(entry["name"]))
+            try:
+                (dest / entry["name"]).write_bytes(self.read_file(entry["name"]))
+            except LabError:
+                continue  # gone since it was listed: iDeck rotates its logs
             names.append(entry["name"])
         return names
 
@@ -281,6 +284,10 @@ def session(dest: Path, wait_app_s: float = 3600, bench: bool = True, log=print)
         try:
             if phase_name(status["phase"]) not in ("running", "booting", "starting"):
                 lab.call("linux.start")
+            # The logs of the launches before this one, copied while Linux
+            # boots: iDeck keeps one older launch, so a crash in this session
+            # would push the one before it out.
+            step("logs-at-open", True, len(lab.pull_logs(dest / "Logs-at-open", capture=False)))
             status = lab.wait_phase("running", 600)
             step("linux-running", True, status.get("guest"))
             # iDeck first reads Steam's journal 20 s after Linux is up; only
