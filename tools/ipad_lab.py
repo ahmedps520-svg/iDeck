@@ -26,6 +26,7 @@ dist/ipad-lab-token.txt (not in git) and sent with every request.
     python tools/ipad_lab.py bench
     python tools/ipad_lab.py screen out/linux.png
     python tools/ipad_lab.py pull dist/device-logs/Logs-now
+    python tools/ipad_lab.py session dist/device-logs/session-1
 """
 from __future__ import annotations
 
@@ -242,6 +243,82 @@ def connect(port: int = PORT) -> Lab:
     return Lab(device_port(port), load_token())
 
 
+def await_app(timeout: float = 3600, poll: float = 2, port: int = PORT) -> Lab:
+    """Waits until iDeck answers on the cable: someone has opened it."""
+    deadline = time.time() + timeout
+    while True:
+        try:
+            lab = connect(port)
+            lab.call("status", timeout=10)
+            return lab
+        except (ConnectionError, OSError):
+            if time.time() > deadline:
+                raise TimeoutError(f"iDeck did not appear on the cable within {timeout:.0f} s") from None
+            time.sleep(poll)
+
+
+# JIT is only good for a short while after StikDebug attached
+# (RuntimeController.jitFreshSeconds), so a session starts Linux the moment
+# iDeck appears.
+def session(dest: Path, wait_app_s: float = 3600, bench: bool = True, log=print) -> dict:
+    """One start of Linux, hands off: waits for iDeck to be opened, starts
+    Linux, waits for Steam, takes pictures, runs the Steam benchmark and
+    copies the Logs folder into `dest`. Every step that fails is noted and
+    the Logs folder is copied anyway, as long as iDeck still answers."""
+    dest.mkdir(parents=True, exist_ok=True)
+    report: dict = {"steps": []}
+
+    def step(name: str, ok: bool, detail=None) -> None:
+        report["steps"].append({"t": time.strftime("%H:%M:%S"), "step": name, "ok": ok, "detail": detail})
+        log(f"{time.strftime('%H:%M:%S')} {'ok  ' if ok else 'FAIL'} {name}" + (f": {detail}" if detail is not None else ""))
+
+    log(f"waiting for iDeck to be opened (up to {wait_app_s:.0f} s)")
+    lab = await_app(wait_app_s)
+    try:
+        status = lab.call("status")
+        report["app_build"], report["runtime"] = status.get("app_build"), status.get("runtime")
+        step("ideck-open", True, {k: status.get(k) for k in ("app_build", "runtime", "phase", "jit_available", "qemu_started")})
+        try:
+            if phase_name(status["phase"]) not in ("running", "booting", "starting"):
+                lab.call("linux.start")
+            status = lab.wait_phase("running", 600)
+            step("linux-running", True, status.get("guest"))
+            # iDeck first reads Steam's journal 20 s after Linux is up; only
+            # then does it know of a client update. One that runs is waited for.
+            time.sleep(45)
+            deadline = time.time() + 3600
+            while True:
+                status = lab.call("status")
+                steam = lab.agent("steam.status")
+                if status.get("steam_update") is None and steam.get("service") == "active" and steam.get("pids"):
+                    break
+                if time.time() > deadline:
+                    raise TimeoutError(f"Steam is not up: {steam.get('service')}, update {status.get('steam_update')}")
+                time.sleep(10)
+            step("steam-up", True, {"service": steam.get("service"), "processes": len(steam.get("pids") or [])})
+            step("picture", True, str(lab.picture(dest / "linux-before.png")))
+            if bench:
+                result = lab.bench()
+                (dest / "steam-bench.json").write_text(json.dumps(result, indent=2))
+                report["bench"] = result
+                step("steam-bench", True, lab.call("status").get("bench_summary"))
+                step("picture", True, str(lab.picture(dest / "linux-after.png")))
+        except (LabError, TimeoutError) as e:
+            step("session", False, str(e))
+        try:
+            step("logs", True, len(lab.pull_logs(dest / "Logs")))
+        except (LabError, TimeoutError) as e:
+            step("logs", False, str(e))
+    except (ConnectionError, OSError) as e:
+        # iDeck is gone: it crashed, or was closed. Its logs come with the next launch.
+        step("ideck-gone", False, str(e))
+    finally:
+        lab.close()
+        (dest / "session.json").write_text(json.dumps(report, indent=2))
+    report["ok"] = all(s["ok"] for s in report["steps"])
+    return report
+
+
 def setting_value(text: str):
     """true, 4 and "x" as JSON; anything else as the text itself."""
     try:
@@ -281,6 +358,10 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--app", action="store_true", help="iDeck's own window instead")
     p = sub.add_parser("pull", help="copy iDeck's Logs folder")
     p.add_argument("dir", type=Path)
+    p = sub.add_parser("session", help="wait for iDeck to be opened, then start Linux, measure Steam and copy the logs")
+    p.add_argument("dir", type=Path)
+    p.add_argument("--wait-app", type=float, default=3600, help="seconds to wait for iDeck to be opened")
+    p.add_argument("--no-bench", action="store_true")
     a = ap.parse_args(argv)
 
     def show(value) -> None:
@@ -292,6 +373,8 @@ def main(argv: list | None = None) -> int:
                 # The serial number identifies the device; its end is enough to tell two apart.
                 print(d.get("DeviceID"), "USB", "serial ..." + str(d.get("Properties", {}).get("SerialNumber", ""))[-4:])
             return 0
+        if a.cmd == "session":
+            return 0 if session(a.dir, a.wait_app, bench=not a.no_bench)["ok"] else 1
         with connect() as lab:
             if a.cmd == "status":
                 show(lab.call("status"))
