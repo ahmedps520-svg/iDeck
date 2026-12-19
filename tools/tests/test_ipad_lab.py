@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ipad_lab as lab  # noqa: E402
@@ -22,6 +23,7 @@ class FakeDeck(threading.Thread):
         self.sock, self.token, self.files = sock, token, files
         self.requests = []
         self.phases = ["booting(\"Booting Linux\")", "running"]
+        self.bench_steps = []
 
     def run(self) -> None:
         buffer = b""
@@ -46,7 +48,22 @@ class FakeDeck(threading.Thread):
             return [{"id": rid, "ok": False, "error": "this iDeck is paired with another computer's token"}]
         if op == "status":
             phase = self.phases.pop(0) if len(self.phases) > 1 else self.phases[0]
-            return [{"id": rid, "ok": True, "result": {"phase": phase, "bench_step": None}}]
+            bench = self.bench_steps.pop(0) if self.bench_steps else None
+            return [{"id": rid, "ok": True, "result": {
+                "phase": phase, "bench_step": bench, "bench_summary": "window 9.0 s", "steam_update": None,
+                "app_build": "55", "runtime": "0.1.20", "jit_available": True, "qemu_started": False,
+                "guest": {"steam_running": True}}}]
+        if op in ("linux.start", "logs.capture"):
+            return [{"id": rid, "ok": True, "result": {}}]
+        if op == "screen.linux":
+            self.files["remote-linux.png"] = b"\x89PNG picture"
+            return [{"id": rid, "ok": True, "result": {"name": "remote-linux.png"}}]
+        if op == "bench.start":
+            self.bench_steps = ["starting", "start 1 of 2"]
+            self.files["steam-bench-20261219T150000Z.json"] = json.dumps({"starts": [{"window_s": 9.0}]}).encode()
+            return [{"id": rid, "ok": True, "result": {}}]
+        if op == "agent" and args["op"] == "steam.status":
+            return [{"id": rid, "ok": True, "result": {"service": "active", "pids": [311, 340]}}]
         if op == "file.list":
             return [{"id": rid, "ok": True, "result": [{"name": n, "bytes": len(d)} for n, d in self.files.items()]}]
         if op == "file.read":
@@ -104,8 +121,8 @@ class Requests(unittest.TestCase):
         self.assertEqual(self.lab.call("late"), "new")
 
     def test_agent_requests_carry_their_own_timeout(self):
-        self.assertEqual(self.lab.agent("steam.status", timeout=5),
-                         {"echo": {"op": "steam.status", "args": {}, "timeout": 5}})
+        self.assertEqual(self.lab.agent("top", {"limit": 5}, timeout=5),
+                         {"echo": {"op": "top", "args": {"limit": 5}, "timeout": 5}})
 
     def test_waiting_for_a_phase(self):
         self.assertEqual(self.lab.wait_phase("running", timeout=10, poll=0)["phase"], "running")
@@ -121,6 +138,53 @@ class Requests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "Logs" / "big.bin").read_bytes(), self.files["big.bin"])
             # Linux was not running: nothing asked it for its journals.
             self.assertNotIn("logs.capture", [r["op"] for r in self.deck.requests])
+
+
+class Session(unittest.TestCase):
+    """The hands-off session, against the stand-in and without its waits."""
+
+    def run_session(self, phases, bench=True):
+        here, there = socket.socketpair()
+        self.addCleanup(here.close)
+        self.addCleanup(there.close)
+        deck = FakeDeck(there, "t" * 64, {"ideck.log": b"this launch\n", "ideck.previous.log": b"the one before\n"})
+        deck.phases = phases
+        deck.start()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dest = Path(tmp.name) / "session"
+        with mock.patch.object(lab, "await_app", lambda *a, **k: lab.Lab(here, "t" * 64)), \
+                mock.patch.object(lab.time, "sleep", lambda s: None):
+            report = lab.session(dest, bench=bench, log=lambda line: None)
+        return deck, dest, report
+
+    def test_a_whole_session(self):
+        deck, dest, report = self.run_session(["stopped", "stopped", "booting(\"Booting Linux\")", "running"])
+        self.assertTrue(report["ok"], report["steps"])
+        ops = [r["op"] for r in deck.requests]
+        # Linux is started before anything else is read: JIT does not wait.
+        self.assertEqual(ops[:2], ["status", "linux.start"])
+        self.assertLess(ops.index("linux.start"), ops.index("file.list"))
+        self.assertEqual((dest / "Logs-at-open" / "ideck.previous.log").read_bytes(), b"the one before\n")
+        self.assertEqual(json.loads((dest / "steam-bench.json").read_text()), {"starts": [{"window_s": 9.0}]})
+        self.assertTrue((dest / "linux-before.png").exists() and (dest / "linux-after.png").exists())
+        self.assertIn("steam-bench-20261219T150000Z.json", [p.name for p in (dest / "Logs").iterdir()])
+        self.assertIn("logs.capture", ops)
+        self.assertEqual(json.loads((dest / "session.json").read_text())["app_build"], "55")
+
+    def test_ideck_opened_without_jit(self):
+        deck, dest, report = self.run_session(["stopped", "needsJIT"], bench=False)
+        self.assertFalse(report["ok"])
+        failed = [s for s in report["steps"] if not s["ok"]]
+        self.assertEqual([s["step"] for s in failed], ["session"])
+        self.assertIn("needsJIT", failed[0]["detail"])
+        # The logs are still copied.
+        self.assertTrue((dest / "Logs" / "ideck.log").exists())
+
+    def test_linux_already_running_is_not_started_again(self):
+        deck, _dest, report = self.run_session(["running"], bench=False)
+        self.assertTrue(report["ok"], report["steps"])
+        self.assertNotIn("linux.start", [r["op"] for r in deck.requests])
 
 
 class SmallThings(unittest.TestCase):
