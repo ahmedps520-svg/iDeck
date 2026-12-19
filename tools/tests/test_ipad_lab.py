@@ -24,6 +24,7 @@ class FakeDeck(threading.Thread):
         self.requests = []
         self.phases = ["booting(\"Booting Linux\")", "running"]
         self.bench_steps = []
+        self.jit = True
 
     def run(self) -> None:
         buffer = b""
@@ -51,9 +52,12 @@ class FakeDeck(threading.Thread):
             bench = self.bench_steps.pop(0) if self.bench_steps else None
             return [{"id": rid, "ok": True, "result": {
                 "phase": phase, "bench_step": bench, "bench_summary": "window 9.0 s", "steam_update": None,
-                "app_build": "55", "runtime": "0.1.20", "jit_available": True, "qemu_started": False,
+                "app_build": "55", "runtime": "0.1.20", "jit_available": self.jit, "qemu_started": False,
                 "guest": {"steam_running": True}}}]
         if op in ("linux.start", "logs.capture"):
+            return [{"id": rid, "ok": True, "result": {}}]
+        if op == "jit.request":
+            self.jit = True  # the person at the device confirmed in StikDebug
             return [{"id": rid, "ok": True, "result": {}}]
         if op == "screen.linux":
             self.files["remote-linux.png"] = b"\x89PNG picture"
@@ -143,12 +147,13 @@ class Requests(unittest.TestCase):
 class Session(unittest.TestCase):
     """The hands-off session, against the stand-in and without its waits."""
 
-    def run_session(self, phases, bench=True):
+    def run_session(self, phases, bench=True, jit=True):
         here, there = socket.socketpair()
         self.addCleanup(here.close)
         self.addCleanup(there.close)
         deck = FakeDeck(there, "t" * 64, {"ideck.log": b"this launch\n", "ideck.previous.log": b"the one before\n"})
         deck.phases = phases
+        deck.jit = jit
         deck.start()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -180,6 +185,12 @@ class Session(unittest.TestCase):
         self.assertIn("needsJIT", failed[0]["detail"])
         # The logs are still copied.
         self.assertTrue((dest / "Logs" / "ideck.log").exists())
+
+    def test_ideck_opened_from_the_home_screen_gets_jit_first(self):
+        deck, _dest, report = self.run_session(["stopped", "stopped", "stopped", "running"], bench=False, jit=False)
+        self.assertTrue(report["ok"], report["steps"])
+        ops = [r["op"] for r in deck.requests]
+        self.assertEqual(ops[:4], ["status", "jit.request", "status", "linux.start"])
 
     def test_linux_already_running_is_not_started_again(self):
         deck, _dest, report = self.run_session(["running"], bench=False)

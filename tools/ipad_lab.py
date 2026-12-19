@@ -204,7 +204,8 @@ class Lab:
             if name == wanted:
                 return status
             if name == "failed" or (wanted == "running" and name in ("needsJIT", "needsRelaunch", "notInstalled")):
-                raise LabError(f"iDeck is in phase {status['phase']}, not {wanted}")
+                why = status.get("relaunch_reason") or status.get("last_error")
+                raise LabError(f"iDeck is in phase {status['phase']}, not {wanted}" + (f": {why}" if why else ""))
             if time.time() > deadline:
                 raise TimeoutError(f"still {status['phase']} after {timeout:.0f} s, not {wanted}")
             time.sleep(poll)
@@ -260,6 +261,27 @@ def await_app(timeout: float = 3600, poll: float = 2, port: int = PORT) -> Lab:
             time.sleep(poll)
 
 
+def await_jit(lab: Lab, timeout: float = 300, poll: float = 1) -> Lab:
+    """Has iDeck ask StikDebug for JIT and waits until it is attached. The
+    person at the device confirms in StikDebug; iDeck is in the background
+    meanwhile and may drop the connection, so the Lab returned can be a new one."""
+    lab.call("jit.request")
+    deadline = time.time() + timeout
+    while True:
+        time.sleep(poll)
+        try:
+            if lab.call("status", timeout=10).get("jit_available"):
+                return lab
+        except (ConnectionError, OSError):
+            lab.close()
+            try:
+                lab = connect()
+            except (ConnectionError, OSError):
+                pass  # still in the background; the closed one fails again next round
+        if time.time() > deadline:
+            raise TimeoutError(f"JIT was not enabled within {timeout:.0f} s (confirm in StikDebug on the device)")
+
+
 # JIT is only good for a short while after StikDebug attached
 # (RuntimeController.jitFreshSeconds), so a session starts Linux the moment
 # iDeck appears.
@@ -283,6 +305,11 @@ def session(dest: Path, wait_app_s: float = 3600, bench: bool = True, log=print)
         step("ideck-open", True, {k: status.get(k) for k in ("app_build", "runtime", "phase", "jit_available", "qemu_started")})
         try:
             if phase_name(status["phase"]) not in ("running", "booting", "starting"):
+                if not status.get("jit_available"):
+                    # Opened from the Home Screen: iDeck asks StikDebug itself.
+                    log("iDeck has no JIT: asking StikDebug (confirm on the device)")
+                    lab = await_jit(lab)
+                    step("jit", True, "enabled through StikDebug")
                 lab.call("linux.start")
             # The logs of the launches before this one, copied while Linux
             # boots: iDeck keeps one older launch, so a crash in this session
