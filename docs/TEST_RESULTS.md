@@ -1501,6 +1501,7 @@ Later builds, none of them published or run on a device:
 | 50360903877 | 8601418 | IPA built, with the code cache step of 384 MiB in the memory plan |
 | 50380930549 | 4b58b4f | IPA built with `auto_benchmark`: the Steam benchmark card, and one run of it by itself per runtime |
 | 50391545896 | f20918f | IPA built with `auto_benchmark` (version 0.1.52): one benchmark file per run, and one run by itself per runtime and configuration |
+| 50478727542 | 485963e | IPA built with `auto_benchmark` (version 0.1.53): a crash on a graphics thread sets Steam back to software drawing, and each start logs Steam's options. Not on a device yet |
 
 The first attempts:
 
