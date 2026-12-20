@@ -198,6 +198,35 @@ class Session(unittest.TestCase):
         self.assertNotIn("linux.start", [r["op"] for r in deck.requests])
 
 
+class WaitingForIDeck(unittest.TestCase):
+    def test_what_stands_in_the_way_is_logged_when_it_changes(self):
+        here, there = socket.socketpair()
+        self.addCleanup(here.close)
+        self.addCleanup(there.close)
+        FakeDeck(there, "t" * 64, {}).start()
+        unplugged = ConnectionError("no iPad or iPhone on a USB cable")
+        closed = ConnectionRefusedError("nothing listens on port 27100 of the device")
+        answers = [unplugged, unplugged, closed, closed, unplugged, lab.Lab(here, "t" * 64)]
+        lines = []
+        with mock.patch.object(lab, "connect", mock.Mock(side_effect=answers)), \
+                mock.patch.object(lab.time, "sleep", lambda s: None):
+            found = lab.await_app(60, log=lines.append)
+        self.assertEqual(found.call("status")["app_build"], "55")
+        self.assertEqual([line.split(" ", 3)[3] for line in lines], [str(unplugged), str(closed), str(unplugged)])
+
+    def test_an_ideck_that_takes_the_connection_and_stays_silent_is_named(self):
+        here, there = socket.socketpair()
+        self.addCleanup(here.close)
+        self.addCleanup(there.close)
+        silent = lab.Lab(here, "t" * 64)
+        with mock.patch.object(lab, "connect", lambda port: silent), \
+                mock.patch.object(silent, "call", mock.Mock(side_effect=TimeoutError("timed out"))), \
+                mock.patch.object(lab.time, "sleep", lambda s: None), \
+                self.assertRaises(TimeoutError) as caught:
+            lab.await_app(-1)
+        self.assertIn("took the connection and did not answer (timed out)", str(caught.exception))
+
+
 class SmallThings(unittest.TestCase):
     def test_phase_names(self):
         self.assertEqual(lab.phase_name('booting("Booting Linux")'), "booting")

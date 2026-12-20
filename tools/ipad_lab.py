@@ -247,17 +247,30 @@ def connect(port: int = PORT) -> Lab:
     return Lab(device_port(port), load_token())
 
 
-def await_app(timeout: float = 3600, poll: float = 2, port: int = PORT) -> Lab:
-    """Waits until iDeck answers on the cable: someone has opened it."""
+def await_app(timeout: float = 3600, poll: float = 2, port: int = PORT, log=None) -> Lab:
+    """Waits until iDeck answers on the cable: someone has opened it. What
+    stands in the way is logged whenever it changes, so a wait that ends with
+    nothing tells a device that was never plugged in from an iDeck that was
+    there and did not answer."""
     deadline = time.time() + timeout
+    seen = None
     while True:
+        lab = None
         try:
             lab = connect(port)
             lab.call("status", timeout=10)
             return lab
-        except (ConnectionError, OSError):
+        except (ConnectionError, OSError) as e:
+            reason = str(e) or type(e).__name__
+            if lab:
+                lab.close()
+                reason = f"iDeck took the connection and did not answer ({reason})"
+            if log and reason != seen:
+                log(f"{time.strftime('%d %b %H:%M:%S')} {reason}")
+            seen = reason
             if time.time() > deadline:
-                raise TimeoutError(f"iDeck did not appear on the cable within {timeout:.0f} s") from None
+                raise TimeoutError(
+                    f"iDeck did not appear on the cable within {timeout:.0f} s; last seen: {reason}") from None
             time.sleep(poll)
 
 
@@ -298,7 +311,7 @@ def session(dest: Path, wait_app_s: float = 3600, bench: bool = True, log=print)
         log(f"{time.strftime('%H:%M:%S')} {'ok  ' if ok else 'FAIL'} {name}" + (f": {detail}" if detail is not None else ""))
 
     log(f"waiting for iDeck to be opened (up to {wait_app_s:.0f} s)")
-    lab = await_app(wait_app_s)
+    lab = await_app(wait_app_s, log=log)
     try:
         status = lab.call("status")
         report["app_build"], report["runtime"] = status.get("app_build"), status.get("runtime")
